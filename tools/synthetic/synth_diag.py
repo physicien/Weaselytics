@@ -58,6 +58,7 @@ import numpy as np
 from pybaselines import Baseline
 
 from weaselytics.baseline import (
+    NoSurvivingRegionError,
     _custom_beads,
     _fcutoff,
     _relevant_regions,
@@ -66,6 +67,7 @@ from weaselytics.baseline import (
 from weaselytics.parsers import ParsedData
 from weaselytics.segmentation import (
     classify_segments,
+    collapse_floor,
     detect_dips,
     pelt_linear,
     segment_features,
@@ -151,6 +153,42 @@ def error_curve(x: np.ndarray, s: np.ndarray, b_true: np.ndarray,
     return err
 
 
+def floor_cutoff(fcut_range: np.ndarray, r2: np.ndarray) -> float:
+    """
+    Cutoff at the collapse floor, the top of the range production uses.
+
+    Production never selects at or above the collapse floor of
+    ``segmentation.collapse_floor``: the rebound clip removes those
+    cutoffs from the flat segments in ``segmentation.trim_candidates``
+    and from the proto-plateaus in ``segmentation._trim_masks``. The
+    segments are made by the same chain as in production.
+
+    Parameters
+    ----------
+    fcut_range : array-like, shape (N,)
+        The cutoff frequencies of the r2 sweep.
+    r2 : array-like, shape (N,)
+        The r2 curve on `fcut_range`.
+
+    Returns
+    -------
+    f_floor : float
+        The cutoff at the start of the collapse floor, or infinity when
+        `collapse_floor` returns its sentinel and so clips nothing.
+
+    Warnings
+    --------
+    Inherits the limits of ``collapse_floor``: the floor is placed by
+    segment means, so it can start below the minimum of r2.
+
+    """
+    fcut_range = np.asarray(fcut_range, dtype=float)
+    segments = classify_segments(
+        segment_features(fcut_range, r2, pelt_linear(r2)))
+    k = collapse_floor(segments)
+    return float(fcut_range[k]) if k < len(fcut_range) else float('inf')
+
+
 def true_optimum(fcuts: np.ndarray, err: np.ndarray,
                  n_used: int) -> tuple[float, float]:
     """
@@ -193,6 +231,98 @@ def true_optimum(fcuts: np.ndarray, err: np.ndarray,
         return float('nan'), float('nan')
     k = int(np.flatnonzero(ok)[np.argmin(err[ok])])
     return float(fcuts[k]), float(err[k])
+
+
+# Classes of `optimum_location`, in the order they are checked.
+OPTIMUM_CLASSES = (
+    'past_collapse_floor', 'same_region', 'other_surviving_region',
+    'unstable', 'past_drop', 'trimmed_proto_plateau', 'trimmed_other',
+    'not_detected_stiffer', 'not_detected_more_flexible', 'not_detected')
+
+
+def optimum_location(d) -> tuple[str, bool, float]:
+    """
+    Where the true optimum falls among the regions of the selection.
+
+    Parameters
+    ----------
+    d : mapping
+        The contents of a ``<stem>__diag.npz`` written by `diag_one`.
+
+    Returns
+    -------
+    location : str
+        One of `OPTIMUM_CLASSES`, the first that holds:
+
+        * ``past_collapse_floor``: at or past the collapse floor, where
+          production never selects;
+        * ``same_region``: in the surviving region holding the selected
+          cutoff;
+        * ``other_surviving_region``: in another surviving region;
+        * ``unstable``: in a region removed by the instability trim;
+        * ``past_drop``: in a region removed by the past-drop
+          exclusion;
+        * ``trimmed_proto_plateau``: in a proto-plateau the fallback
+          rule dropped;
+        * ``trimmed_other``: in another detected region removed by the
+          trimming;
+        * ``not_detected_stiffer``, ``not_detected_more_flexible``: in
+          no detected region, below or above the selected cutoff;
+        * ``not_detected``: in no detected region, with no selected
+          cutoff to compare with.
+    no_selection : bool
+        True when no plateau survived, so no cutoff was selected.
+    fc_best : float
+        The true optimum, NaN when the error curve has no finite value
+        in range (the location is then ``not_detected``).
+
+    Notes
+    -----
+    The classes are checked in the order of `OPTIMUM_CLASSES` and the
+    first that holds is returned, so a cutoff in two masks gets the
+    earlier class. The optimum is placed on `fcut_range` at the nearest
+    grid point.
+
+    Fails in these cases:
+
+    * the collapse floor is placed by segment means and can start below
+      the minimum of r2 (see `floor_cutoff`), so an optimum production
+      could select is then filed as ``past_collapse_floor``;
+    * ``not_detected`` holds two different cases, an error curve with
+      no finite value in range, and an optimum in no detected region on
+      a signal with no selected cutoff;
+    * a surviving point is assumed to exist only when a cutoff was
+      selected, as in production, which raises when nothing survives.
+
+    """
+    fcut_range = np.asarray(d['fcut_range'], dtype=float)
+    f_floor = floor_cutoff(fcut_range, d['r2'])
+    fc_best, _ = true_optimum(d['fcuts'], d['err'], int(d['n_used']))
+    f_sel = float(d['fcut_selected'])
+    no_selection = not np.isfinite(f_sel)
+    if not np.isfinite(fc_best):
+        return 'not_detected', no_selection, fc_best
+    k = int(np.argmin(np.abs(fcut_range - fc_best)))
+    if fc_best >= f_floor:
+        return 'past_collapse_floor', no_selection, fc_best
+    surviving = np.asarray(d['surviving'], dtype=bool)
+    if surviving[k]:
+        i_sel = int(np.argmin(np.abs(fcut_range - f_sel)))
+        lo, hi = sorted((k, i_sel))
+        same = bool(surviving[lo:hi + 1].all())
+        return (('same_region' if same else 'other_surviving_region'),
+                no_selection, fc_best)
+    if d['instab_removed'][k]:
+        return 'unstable', no_selection, fc_best
+    if d['snr_removed'][k]:
+        return 'past_drop', no_selection, fc_best
+    if d['removed'][k]:
+        return (('trimmed_proto_plateau' if d['dip_mask'][k]
+                 else 'trimmed_other'), no_selection, fc_best)
+    if no_selection:
+        return 'not_detected', no_selection, fc_best
+    return (('not_detected_stiffer' if fc_best < f_sel
+             else 'not_detected_more_flexible'), no_selection, fc_best)
 
 
 def _err_key(s: np.ndarray, x: np.ndarray, b_true: np.ndarray,
@@ -448,12 +578,22 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
         }
     # The production run fills the cache; `_fcutoff` then reads the
     # same curve back, so the sweep is paid once.
+    # When no plateau survives there is no selected cutoff, but the sweep
+    # ran and the exception carries its masks: the signal is still
+    # scored, so the true optimum can be located against the removed
+    # regions.
     with contextlib.redirect_stdout(io.StringIO()):
-        auto_beads(s, x, method='custom_beads', cache_dir=cache_dir,
-                   path=path, workers=workers)
-        fcut_sel, pd = _fcutoff(s, x, scut, method='custom_beads',
-                                cache_dir=cache_dir, path=path,
-                                workers=workers, **method_kwargs)
+        try:
+            auto_beads(s, x, method='custom_beads', cache_dir=cache_dir,
+                       path=path, workers=workers)
+        except NoSurvivingRegionError:
+            pass
+        try:
+            fcut_sel, pd = _fcutoff(s, x, scut, method='custom_beads',
+                                    cache_dir=cache_dir, path=path,
+                                    workers=workers, **method_kwargs)
+        except NoSurvivingRegionError as exc:
+            fcut_sel, pd = None, exc.plot_data
     fcut_range = pd['fcut_range']
     r2 = pd['r2_val']
     sens = pd['sensitivity_val']
@@ -476,8 +616,11 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
     fcut_off = select_center(fcut_range, trim_off['surviving'])
     # If the re-derivation disagrees with production the harness is
     # wrong, and the disagreement is recorded.
-    consistent = bool(fcut_on is not None
-                      and np.isclose(fcut_on, fcut_sel, rtol=0, atol=0))
+    if fcut_sel is None:
+        consistent = fcut_on is None
+    else:
+        consistent = bool(fcut_on is not None
+                          and np.isclose(fcut_on, fcut_sel, rtol=0, atol=0))
 
     fcuts = fcut_range[::stride]
     # The error curve is 250 BEADS fits and is unchanged by anything
@@ -523,7 +666,8 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
 
     lo, hi = _region_of(fcut_range, surviving)
     i_best = int(np.argmin(np.abs(fcut_range - fc_best)))
-    i_sel = int(np.argmin(np.abs(fcut_range - fcut_sel)))
+    i_sel = (None if fcut_sel is None
+             else int(np.argmin(np.abs(fcut_range - fcut_sel))))
     rel_pos = float('nan')
     if lo is not None and hi is not None and hi > lo:
         rel_pos = float((np.log10(fc_best) - np.log10(lo))
@@ -545,7 +689,7 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
              fcut_range=fcut_range, r2=r2, sensitivity=sens,
              candidates=candidates,
              fcuts=fcuts, err=err, err_key=err_key, n_used=n_used,
-             fcut_selected=fcut_sel,
+             fcut_selected=(np.nan if fcut_sel is None else fcut_sel),
              fcut_selected_off=(np.nan if fcut_off is None else fcut_off),
              surviving=surviving, surviving_off=trim_off['surviving'],
              removed=pd['cp_removed'], snr_removed=pd['cp_snr_removed'],
@@ -568,7 +712,9 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
         'selected_rms_noise': selected_rms_noise,
         'selected_max_noise': selected_max_noise,
         'excess_noise': excess_noise,
-        'fcut_selected': float(fcut_sel), 'e_at_selected': e_sel,
+        'fcut_selected': (float('nan') if fcut_sel is None
+                          else float(fcut_sel)),
+        'e_at_selected': e_sel,
         'fcut_selected_off': (float('nan') if fcut_off is None
                               else float(fcut_off)),
         'e_at_selected_off': e_off,
@@ -582,7 +728,8 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
         'trim_fired': bool(pd['cp_instab_removed'].any()),
         'excluded_by': excluded_by,
         'r2_at_best': float(r2[i_best]),
-        'r2_at_selected': float(r2[i_sel]),
+        'r2_at_selected': (float('nan') if i_sel is None
+                           else float(r2[i_sel])),
         'n_fail': int((~np.isfinite(err)).sum()),
         'consistent': consistent,
         }
@@ -676,13 +823,19 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
 
+    # The statistics cover the signals with a selected cutoff; those with
+    # no surviving plateau are counted on their own line.
+    scored = len(rows)
+    n_none = sum(not np.isfinite(r['fcut_selected']) for r in rows)
+    n_bad = sum(not r['consistent'] for r in rows)
+    rows = [r for r in rows if np.isfinite(r['fcut_selected'])]
+    print(f'\n{scored} scored, {len(failures)} failed -> {out}')
+    print(f'  no surviving plateau, so no selected cutoff: {n_none}')
     if rows:
         exc = np.array([r['excess_noise'] for r in rows])
         tgt = np.array([r['target_noise'] for r in rows])
         n_cand = sum(r['in_candidates'] for r in rows)
         n_in = sum(r['in_surviving'] for r in rows)
-        n_bad = sum(not r['consistent'] for r in rows)
-        print(f'\n{len(rows)} scored, {len(failures)} failed -> {out}')
         print(f'  true optimum inside candidates: {n_cand}/{len(rows)}')
         print(f'  optimum inside the surviving region: {n_in}/{len(rows)}')
         print('  green vs true, in noise units:')
@@ -712,9 +865,9 @@ def main() -> None:
             print(f'    on the {int(good.sum())} with a usable target: '
                   f'median {np.nanmedian(e):.2f}  '
                   f'p90 {np.nanpercentile(e, 90):.2f} sigma')
-        if n_bad:
-            print(f'  WARNING: {n_bad} signals where the re-derived '
-                  f'selection disagrees with _fcutoff')
+    if n_bad:
+        print(f'  WARNING: {n_bad} signals where the re-derived '
+              f'selection disagrees with _fcutoff')
     if failures:
         print(f'{len(failures)} failures: {failures}')
 

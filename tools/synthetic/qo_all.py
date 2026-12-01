@@ -12,9 +12,10 @@ twice:
               The signals whose fit failed have no error curve and so
               no RMSE to classify by; they go to `no_error_curve/`.
 
-  by_reach/   whether the optimal fcut falls inside the final
-              surviving region, and where it went if not. Only there can
-              a stage-3 rule reach the optimum at all.
+  by_reach/   where the optimal fcut falls among the regions of the
+              selection, the classes of `synth_diag.optimum_location`.
+              Only in the region holding the selected cutoff can a
+              stage-3 rule reach the optimum at all.
 
 The image is rendered once and copied into both.
 
@@ -43,7 +44,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 from pybaselines import Baseline  # noqa: E402
 from scipy.ndimage import median_filter  # noqa: E402
-from synth_diag import true_optimum  # noqa: E402
+from synth_diag import optimum_location, true_optimum  # noqa: E402
 
 import weaselytics.segmentation as S  # noqa: E402,I001
 from weaselytics.baseline import (  # noqa: E402
@@ -199,7 +200,7 @@ def analyse(stem):
     f_pkg = float(v) if v else np.nan
 
     mask = np.asarray(t['surviving'], dtype=bool)
-    f_qo, span = np.nan, None
+    f_qo = np.nan
     if mask.any():
         edges = np.flatnonzero(np.diff(mask.astype(int)))
         bounds = np.concatenate(([0], edges + 1, [len(mask)]))
@@ -209,23 +210,14 @@ def analyse(stem):
             a, b = runs[-1]
             sr = sens[a:b]
             if np.all(np.isfinite(sr)) and np.ptp(sr) > 0:
-                span = (a, b)
                 f_qo = float(fcut[a:b][int(np.argmin(despike(sr)))])
 
     f_opt, e_min = (true_optimum(fcuts, err, n_used) if ok.any()
                     else (np.nan, np.nan))
     if np.isfinite(f_opt):
-        reach = ('in_surviving' if span and fcut[span[0]] <= f_opt
-                 <= fcut[span[1] - 1] else None)
-        if reach is None:
-            k = int(np.argmin(np.abs(fcut - f_opt)))
-            reach = 'undetected'
-            for name, tag in (('instab_removed', 'instab'),
-                              ('snr_removed', 'removed'),
-                              ('removed', 'removed')):
-                if np.asarray(t[name], dtype=bool)[k]:
-                    reach = tag
-                    break
+        # The same classes as `sort_by_optimum.py`, read from the run's
+        # own diagnostic file.
+        reach = optimum_location(d)[0]
     else:
         f_opt, e_min, reach = np.nan, None, 'no_error_curve'
 
@@ -274,10 +266,10 @@ def render(a, work):
         r2_height_in, r2_dpi = fig.get_size_inches()[1], fig.dpi
     plt.close(fig)
 
-    # The signals whose fit failed have no surviving region either,
-    # so there is no cutoff of any kind and nothing to fit. Draw the raw
-    # trace alone rather than handing BEADS a NaN, which it rejects with
-    # "cutoff frequency must be between 0 and 0.5".
+    # A cutoff that is NaN, with no surviving region or no error curve,
+    # gets no fit: BEADS rejects a NaN with "cutoff frequency must be
+    # between 0 and 0.5". With none of the three, the raw trace is drawn
+    # alone.
     x, y = a['x'], a['y']
     b_true = a['b_true']
     fits = []

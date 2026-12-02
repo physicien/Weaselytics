@@ -27,9 +27,9 @@ Gaussian. Each draws its tailing factor, by default as one plus a
 log-normal variate; `--tailing-factor` draws it uniformly in a range
 instead. Their widths are drawn in samples, or follow the plate model,
 sigma = tR / sqrt(N) (Snyder, Kirkland & Dolan 2009, Eqs. 2.9b and
-2.10), with `--plate-model`; an analyte narrower there than the
-narrowest peak the detection of `weaselytics.baseline` keeps is moved
-later, to where it is that wide. Otherwise each analyte stays where it
+2.10), with `--plate-model`; an analyte or a dead time narrower there
+than the narrowest peak the detection of `weaselytics.baseline` keeps
+is moved later, to where it is that wide. Otherwise each analyte stays where it
 was drawn or is dropped. It must return to the noise before the 20
 samples at each end of the record, and keep a resolution of at least 1
 from the others. A share of the analytes, `--overlap-prob`, may
@@ -1045,10 +1045,10 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
     A signal always holds a feature: when every analyte of a signal
     without the plate model is dropped, they are drawn again.
 
-    With the plate model, an analyte after the dead time narrower than
-    the narrowest peak the detection keeps is moved later, to where it
-    is that wide, before the placement (`_fit_detection`). The
-    injection artifact is left as drawn.
+    With the plate model, a spot narrower than the narrowest peak the
+    detection keeps is moved later, to where it is that wide
+    (`_detectable`): a dead time before it is picked, and an analyte
+    after the dead time before the placement (`_fit_detection`).
 
     """
     plate = layout['plate_model']
@@ -1074,20 +1074,22 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
         if plate:
             able = []
             for spec in specs:
-                if not (BORDER_MARGIN <= spec['tc'] < DEAD_TIME_SHARE * n):
+                tc, sigma = _detectable(spec, n_plates)
+                if not (BORDER_MARGIN <= tc < DEAD_TIME_SHARE * n):
                     continue
                 # As wide and as high as an analyte at its place.
-                spec['artifact'] = draw_artifact(rng, spec['sigma'],
-                                                 spec['height'])
+                spec['t0'] = tc
+                spec['artifact'] = draw_artifact(rng, sigma, spec['height'])
                 lead, trail = artifact_extent(spec['artifact'],
                                               noise_sigma)
-                if (spec['tc'] - lead >= BORDER_MARGIN
-                        and spec['tc'] + trail <= n - 1. - BORDER_MARGIN):
+                if (tc - lead >= BORDER_MARGIN
+                        and tc + trail <= n - 1. - BORDER_MARGIN):
                     able.append(spec)
             if not able:
                 continue
             start = able[int(rng.integers(len(able)))]
-            t0 = start['tc']
+            t0 = start['t0']
+            specs = [q for q in specs if q is not start]
             early = sum(q['tc'] < t0 for q in specs)
             specs = [q for q in specs if q['tc'] > t0]
             specs = _fit_detection(specs, n_plates)
@@ -1302,12 +1304,33 @@ def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
 
     """
     for q in specs:
-        tc_min = _MIN_WIDTH * np.sqrt(n_plates) / (_FWHM_PER_SIGMA
-                                                   * q['jitter'])
-        if q['tc'] < tc_min:
-            q['tc'] = float(tc_min)
-            q['sigma'] = float(q['jitter'] * q['tc'] / np.sqrt(n_plates))
+        q['tc'], q['sigma'] = _detectable(q, n_plates)
     return specs
+
+
+def _detectable(spec: dict, n_plates: float) -> tuple[float, float]:
+    """
+    Place and width of a plate-model peak moved to be detected.
+
+    Parameters
+    ----------
+    spec : dict
+        One spot, as `_draw_analytes` returns it with the plate model.
+    n_plates : float
+        The plate number of the signal.
+
+    Returns
+    -------
+    tc, sigma : float
+        Those of `spec` when its FWHM reaches `_MIN_WIDTH` samples;
+        otherwise the first place where it does, and the width there.
+
+    """
+    tc_min = _MIN_WIDTH * np.sqrt(n_plates) / (_FWHM_PER_SIGMA
+                                               * spec['jitter'])
+    if spec['tc'] >= tc_min:
+        return spec['tc'], spec['sigma']
+    return float(tc_min), float(spec['jitter'] * tc_min / np.sqrt(n_plates))
 
 
 # Minimum chromatographic resolution between any two placed peaks,

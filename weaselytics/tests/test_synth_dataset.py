@@ -585,6 +585,22 @@ class TestFitDetection:
             for p in _analytes(d):
                 assert p['fwhm_true_points'] >= synth._MIN_WIDTH - 1e-6
 
+    def test_no_injection_spike_is_too_narrow(self):
+        moved = 0
+        for s in range(40):
+            d = synth.make_signal(600 + 20 * s, 1, 0.02,
+                                  np.random.default_rng(s),
+                                  shapes=dict(synth.DEFAULT_SHAPES,
+                                              model='gaussian'),
+                                  layout=_layout(plate_model=True))
+            spike = d['peaks'][0]
+            assert spike['artifact'] and spike['height'] > 0
+            assert spike['fwhm_points'] >= synth._MIN_WIDTH - 1e-6
+            moved += spike['fwhm_points'] == pytest.approx(synth._MIN_WIDTH)
+            # The dead time still comes before every analyte.
+            assert all(p['tc'] > spike['tc'] for p in _analytes(d))
+        assert moved > 0
+
 
 class TestPeakShapes:
     """The analyte models, their tailing factor and the defaults."""

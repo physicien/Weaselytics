@@ -545,6 +545,47 @@ class TestPeakComponent:
         assert lo <= min(n) and max(n) <= hi
 
 
+class TestFitDetection:
+    """No plate-model analyte is narrower than the detection keeps."""
+
+    @staticmethod
+    def _specs(tcs, jitter=1.0):
+        return [{'tc': float(tc), 'jitter': jitter,
+                 'sigma': jitter * tc / np.sqrt(10000.)} for tc in tcs]
+
+    @staticmethod
+    def _fwhm(q):
+        return synth._FWHM_PER_SIGMA * q['sigma']
+
+    def test_wide_analytes_are_left_alone(self):
+        specs = self._specs([500., 900.])
+        before = [dict(q) for q in specs]
+        assert synth._fit_detection(specs, 10000.) == before
+
+    def test_only_the_narrow_analyte_moves(self):
+        # tc = 100 at N = 10000: FWHM 2.35 samples.
+        specs = self._specs([100., 900.])
+        wide = dict(specs[1])
+        out = synth._fit_detection(specs, 10000.)
+        assert out[0]['tc'] > 100.
+        assert self._fwhm(out[0]) == pytest.approx(synth._MIN_WIDTH)
+        # Still on the plate law, with the same plate number.
+        assert out[0]['sigma'] == pytest.approx(
+            out[0]['jitter'] * out[0]['tc'] / np.sqrt(10000.))
+        assert out[1] == wide
+
+    @pytest.mark.parametrize('model', ['gaussian', 'emg', 'pearson7'])
+    def test_no_analyte_of_a_signal_is_too_narrow(self, model):
+        # Short records, where the first analytes come early.
+        shapes = dict(synth.DEFAULT_SHAPES, model=model)
+        for s in range(40):
+            d = synth.make_signal(600 + 20 * s, 1, 0.02,
+                                  np.random.default_rng(s), shapes=shapes,
+                                  layout=_layout(plate_model=True))
+            for p in _analytes(d):
+                assert p['fwhm_true_points'] >= synth._MIN_WIDTH - 1e-6
+
+
 class TestPeakShapes:
     """The analyte models, their tailing factor and the defaults."""
 

@@ -27,14 +27,17 @@ Gaussian. Each draws its tailing factor, by default as one plus a
 log-normal variate; `--tailing-factor` draws it uniformly in a range
 instead. Their widths are drawn in samples, or follow the plate model,
 sigma = tR / sqrt(N) (Snyder, Kirkland & Dolan 2009, Eqs. 2.9b and
-2.10), with `--plate-model`. Each analyte stays where it was drawn or is
-dropped. It must return to the noise before the 20 samples at each end
-of the record, and keep a resolution of at least 1 from the others. A
-share of the analytes, `--overlap-prob`, may overlap. The placement
-stops at the first analyte that would take the share of the record they
-cover above 33%. The name of a signal gives the number left. The plate
-model brings the bipolar injection artifact, at the dead time, in the
-first third of the record and ahead of every analyte.
+2.10), with `--plate-model`; an analyte narrower there than the
+narrowest peak the detection of `weaselytics.baseline` keeps is moved
+later, to where it is that wide. Otherwise each analyte stays where it
+was drawn or is dropped. It must return to the noise before the 20
+samples at each end of the record, and keep a resolution of at least 1
+from the others. A share of the analytes, `--overlap-prob`, may
+overlap. The placement stops at the first analyte that would take the
+share of the record they cover above 33%. The name of a signal gives
+the number left. The plate model brings the bipolar injection
+artifact, at the dead time, in the first third of the record and ahead
+of every analyte.
 
 Records are 500 to 40000 points long, drawn per signal unless
 `--length` fixes them.
@@ -75,6 +78,7 @@ from scipy.optimize import brentq, minimize_scalar  # noqa: E402
 from scipy.special import erfc, erfcx  # noqa: E402
 from scipy.stats import exponnorm, skewnorm  # noqa: E402
 
+from weaselytics.baseline import _MIN_WIDTH  # noqa: E402
 from weaselytics.peakfitting import pearson7  # noqa: E402
 
 # Analytes per signal, drawn uniformly unless `--n-peaks` fixes the
@@ -977,8 +981,9 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
     is discarded and the analytes may sit anywhere. The
     spots are drawn again when none can be the dead time.
 
-    Each analyte stays where it was drawn or is dropped, in the order of
-    the draw, which is random along the record. It is dropped when:
+    Each analyte stays where it was drawn, or where the Notes below move
+    it, or is dropped, in the order of the draw, which is random along
+    the record. It is dropped when:
 
     - it is above the noise in the first or the last `BORDER_MARGIN`
       samples, or before the injection artifact is over;
@@ -1040,6 +1045,11 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
     A signal always holds a feature: when every analyte of a signal
     without the plate model is dropped, they are drawn again.
 
+    With the plate model, an analyte after the dead time narrower than
+    the narrowest peak the detection keeps is moved later, to where it
+    is that wide, before the placement (`_fit_detection`). The
+    injection artifact is left as drawn.
+
     """
     plate = layout['plate_model']
     if n <= 2 * BORDER_MARGIN or (plate
@@ -1080,6 +1090,7 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
             t0 = start['tc']
             early = sum(q['tc'] < t0 for q in specs)
             specs = [q for q in specs if q['tc'] > t0]
+            specs = _fit_detection(specs, n_plates)
             contrib, artifact = artifact_profile(t, t0, start['artifact'])
             signal += contrib
             above = np.nonzero(np.abs(contrib) > noise_sigma)[0]
@@ -1215,8 +1226,9 @@ def _draw_analytes(centres: np.ndarray, layout: dict, noise_sigma: float,
     -------
     specs : list of dict
         One per analyte, in the order of `centres`: ``tc``, ``sigma``,
-        in samples, ``shape`` (see `draw_shape`), ``height`` (see
-        `draw_height`) and ``may_overlap``.
+        in samples, ``jitter`` (the factor on ``tc / sqrt(N)`` with the
+        plate model, NaN without it), ``shape`` (see `draw_shape`),
+        ``height`` (see `draw_height`) and ``may_overlap``.
     n_plates : float
         The plate number of the signal, NaN without the plate model.
 
@@ -1232,17 +1244,70 @@ def _draw_analytes(centres: np.ndarray, layout: dict, noise_sigma: float,
             # 2009, §2.3 p. 24, Eqs. 2.9b and 2.10, §2.4 p. 36). The first
             # peaks are sharp and the late ones broad. A mild per-peak
             # jitter keeps the compounds from being identical.
-            sigma = (0.85 + 0.3 * width) * tc / np.sqrt(n_plates)
+            jitter = 0.85 + 0.3 * width
+            sigma = jitter * tc / np.sqrt(n_plates)
         else:
             lo, hi = FIXED_SIGMA_RANGE
+            jitter = float('nan')
             sigma = lo + (hi - lo) * width
         specs.append({'tc': float(tc), 'sigma': float(sigma),
+                      'jitter': float(jitter),
                       'shape': draw_shape(
                           rng if shape_rng is None else shape_rng, shapes),
                       'height': draw_height(rng, noise_sigma, height_max),
                       'may_overlap': bool(rng.uniform()
                                           < layout['overlap_prob'])})
     return specs, float(n_plates if layout['plate_model'] else 'nan')
+
+
+def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
+    """
+    Move the plate-model analytes too narrow for the peak detection.
+
+    The peak detection of `weaselytics.baseline._relevant_regions` keeps
+    no peak narrower than `_MIN_WIDTH` samples, measured at half
+    prominence on its smoothed copy of the signal. Under the plate model
+    the width grows with the retention time, so an analyte whose FWHM is
+    below that is moved later, to the first place where it reaches it,
+    with the plate number of the signal. The other analytes keep their
+    place and width. The FWHM is that of the Gaussian of the analyte's
+    ``sigma``; a Pearson VII (see `pearson7_width`) or an EMG analyte is
+    at least that wide.
+
+    Parameters
+    ----------
+    specs : list of dict
+        The analytes after the dead time, as `_draw_analytes` returns
+        them with the plate model. Changed in place.
+    n_plates : float
+        The plate number of the signal.
+
+    Returns
+    -------
+    specs : list of dict
+        The same analytes, with ``tc`` and ``sigma`` updated where an
+        analyte was moved.
+
+    Notes
+    -----
+    The FWHM equals the width the detection measures only for an
+    isolated peak on a flat baseline. A moved analyte sits at the
+    detection limit, so a weak one can still be missed, and a peak on a
+    slope or on another peak is measured otherwise.
+
+    The moved analytes of a signal all land between 1.11 and 1.50
+    times the square root of its plate number, in samples, for width
+    factors from 0.85 to 1.15; the placement in `peak_component` then
+    drops those that break its overlap rule.
+
+    """
+    for q in specs:
+        tc_min = _MIN_WIDTH * np.sqrt(n_plates) / (_FWHM_PER_SIGMA
+                                                   * q['jitter'])
+        if q['tc'] < tc_min:
+            q['tc'] = float(tc_min)
+            q['sigma'] = float(q['jitter'] * q['tc'] / np.sqrt(n_plates))
+    return specs
 
 
 # Minimum chromatographic resolution between any two placed peaks,

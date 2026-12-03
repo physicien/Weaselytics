@@ -62,6 +62,7 @@ from weaselytics.utils import (  # noqa: E402
 )
 
 REAL, FAKE, PLAIN = '#1b9e77', '#d95f02', '#386cb0'
+LEFT_OUT = '#e7298a'
 # Half-width of a region, in FWHM, as `_relevant_regions` sets it.
 _HALF = 0.85
 FOLDERS = ('hump', 'too_wide', 'missed_peak')
@@ -305,6 +306,9 @@ def draw(path: str, title: str, x: np.ndarray, y: np.ndarray,
                   loc='left')
     for a, b in regions:
         ax1.axvspan(xi(a), xi(b), color=PLAIN, alpha=0.3, zorder=1, lw=0)
+    for a, b in cb[~keep]:
+        ax1.axvspan(xi(a), xi(b), color=LEFT_OUT, alpha=0.3, zorder=1,
+                    lw=0)
     if len(tb):
         for a, b in merge_intervals(tb):
             ax1.plot([xi(a), xi(b)], [lo - 0.10 * span] * 2, color='k',
@@ -319,16 +323,18 @@ def draw(path: str, title: str, x: np.ndarray, y: np.ndarray,
     if synth:
         h = [Line2D([], [], color='k', lw=2), Patch(color=REAL),
              Patch(color=FAKE), empty, Patch(color=PLAIN, alpha=0.4),
+             Patch(color=LEFT_OUT, alpha=0.4),
              Line2D([], [], marker='^', color='k', ls=''),
              Line2D([], [], color='0.2', ls=':')]
         lab = ['theoretical region', 'bar inside it', 'bar outside it',
                'empty bar: narrowest, no region', 'merged region',
-               'true peak', 'scut']
+               'narrowest, left out', 'true peak', 'scut']
     else:
         h = [Patch(color=PLAIN), empty, Patch(color=PLAIN, alpha=0.4),
+             Patch(color=LEFT_OUT, alpha=0.4),
              Line2D([], [], color='0.2', ls=':')]
         lab = ['bar', 'empty bar: narrowest, no region', 'merged region',
-               'scut']
+               'narrowest, left out', 'scut']
     fig.legend(h, lab, fontsize=11, loc='lower center', ncol=len(h),
                frameon=False)
     fig.suptitle(title, fontsize=13)

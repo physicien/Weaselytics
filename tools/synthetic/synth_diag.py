@@ -499,8 +499,8 @@ def stem_fields(stem: str) -> dict:
     ----------
     stem : str
         A name ``SYN__peaks__model__type<k>__noise__n__replicate``, as
-        `synth_dataset.signal_stem` writes it. The peaks are the analyte
-        count, with ``a`` when the injection artifact is present. Names
+        `synth_dataset.signal_stem` writes it. The ``peaks`` field is the peak
+        count, with ``a`` when the t0 disturbance is present. Names
         of the earlier generator start with ``SYN__erb`` and hold the
         peak case and Erb's baseline name instead; without a peak model
         they are read with ``peak_model`` empty, and those written

@@ -20,25 +20,25 @@ Every baseline is defined over the whole record: a longer record holds
 as many waves, sampled more densely, while the peaks keep their width in
 samples, unless the plate model sets it.
 
-Between 1 and 30 analytes are drawn per signal (Komsta 2011), 0 to 30
+Between 1 and 30 peaks are drawn per signal (Komsta 2011), 0 to 30
 with the plate model, in the shape `--peak-model` names, an
 exponentially-modified Gaussian by default, a modified Pearson VII or a
 Gaussian. Each draws its tailing factor, by default as one plus a
 log-normal variate; `--tailing-factor` draws it uniformly in a range
 instead. Their widths are drawn in samples, or follow the plate model,
 sigma = tR / sqrt(N) (Snyder, Kirkland & Dolan 2009, Eqs. 2.9b and
-2.10), with `--plate-model`; an analyte or a dead time narrower there
-than `MIN_DRAWN_WIDTH`, one sample above the narrowest peak the
-detection of `weaselytics.baseline` keeps, is moved later, to where it
-is that wide. Otherwise each analyte stays where it was drawn or is
-dropped. It must return to the noise before the 20
+2.10), with `--plate-model`. There, a peak or a t0 disturbance
+narrower than `MIN_DRAWN_WIDTH` is moved later, to where it is that
+wide. That is one sample wider than the narrowest peak the detection
+of `weaselytics.baseline` keeps. Otherwise each peak stays where it was
+drawn or is dropped. It must return to the noise before the 20
 samples at each end of the record, and keep a resolution of at least 1
-from the others. A share of the analytes, `--overlap-prob`, may
-overlap. The placement stops at the first analyte that would take the
+from the others. A share of the peaks, `--overlap-prob`, may
+overlap. The placement stops at the first peak that would take the
 share of the record they cover above 33%. The name of a signal gives
-the number left. The plate model brings the bipolar injection
-artifact, at the dead time, in the first third of the record and ahead
-of every analyte.
+the number left. The plate model brings the t0 disturbance (Snyder,
+Kirkland & Dolan 2009), a positive lobe and a negative one, at the dead
+time, in the first third of the record and ahead of every peak.
 
 Records are 500 to 40000 points long, drawn per signal unless
 `--length` fixes them.
@@ -82,12 +82,12 @@ from scipy.stats import exponnorm, skewnorm  # noqa: E402
 from weaselytics.baseline import _MIN_PROM_NOISE, _MIN_WIDTH  # noqa: E402
 from weaselytics.peakfitting import pearson7  # noqa: E402
 
-# Analytes per signal, drawn uniformly unless `--n-peaks` fixes the
+# Peaks per signal, drawn uniformly unless `--n-peaks` fixes the
 # count: 1 to 30, as in the synthetic data of Komsta (2011, p. 724,
 # "Synthetic Data"). With the plate model the lower end is 0: a blank
-# still holds the injection artifact.
+# still holds the t0 disturbance.
 N_PEAKS_RANGE = (1, 30)
-# Standard deviation of an analyte, in samples, drawn uniformly per peak
+# Standard deviation of a peak, in samples, drawn uniformly per peak
 # when the plate model is off. Chosen by eye to match the peaks of the
 # 2000-sample chromatograms of Ning et al. (2014, Figs. 5 and 6).
 FIXED_SIGMA_RANGE = (1.5, 8.)
@@ -102,18 +102,18 @@ PLATE_NUMBER_RANGE = (2000., 14000.)
 # SNR they do define, the energy of the generated baseline over that of
 # the error of the estimated one.
 NOISE_CASES = {'snr30': 30., 'snr25': 25., 'snr20': 20.}
-# Height of an analyte, drawn log-uniformly in a range set by the baseline
-# type, so that the tallest analytes stand 5 to 10 times as high as the
+# Height of a peak, drawn log-uniformly in a range set by the baseline
+# type, so that the tallest peaks stand 5 to 10 times as high as the
 # baseline is large, its highest point less its lowest. The upper end,
 # per type, is ten times the typical size of its baselines, and the lower
 # end is it over `HEIGHT_SPAN`. Chosen by eye to match the contrast and
 # the spread of heights in Ning et al. (2014, Figs. 5 and 6). No height is
 # drawn below `MIN_SNR` noise standard deviations, the prominence the
-# peak detection of `weaselytics.baseline` asks for (`_MIN_PROM_NOISE`):
-# twice the limit of detection, which MacDougall et al. (1980, Eq. (9))
-# place three standard deviations of the blank above it. Snyder, Kirkland
-# & Dolan (2009, §11.2.5.1) call S/N = 3 a commonly accepted definition
-# of the limit of detection. They measure the noise peak to peak
+# peak detection of `weaselytics.baseline` asks for (`_MIN_PROM_NOISE`).
+# That is twice the limit of detection, which MacDougall et al. (1980,
+# Eq. (9)) place three standard deviations of the blank above it. Snyder,
+# Kirkland & Dolan (2009, §11.2.5.1) call S/N = 3 a commonly accepted
+# definition of the limit of detection. They measure the noise peak to peak
 # (§4.2.3.1, Fig. 4.7), which is larger than the standard deviation.
 HEIGHT_MAX = {1: 40., 2: 90., 3: 50., 4: 80., 5: 120.}
 HEIGHT_SPAN = 60.
@@ -121,19 +121,18 @@ MIN_SNR = _MIN_PROM_NOISE
 
 _FWHM_PER_SIGMA = 2.3548
 
-# Narrowest FWHM, in samples, of a plate-model analyte or injection
-# spike: one sample above `_MIN_WIDTH`, the narrowest peak the peak
-# detection keeps. Chosen, because the smoothing of the detection narrows
-# a peak, and the dip after the injection spike narrows the spike
-# further.
+# Narrowest FWHM, in samples, of a plate-model peak or of the positive
+# lobe of the t0 disturbance. It is one sample above `_MIN_WIDTH`, the
+# narrowest peak the peak detection keeps. Chosen, because the smoothing
+# of the detection narrows a peak, and the negative lobe of the t0
+# disturbance narrows its positive lobe further.
 MIN_DRAWN_WIDTH = _MIN_WIDTH + 1
 
-# Shapes of the analyte peaks, chosen with `--peak-model`; see
-# `analyte_peak`.
+# Peak shapes, chosen with `--peak-model`; see `peak_profile`.
 PEAK_MODELS = ('emg', 'pearson7', 'gaussian')
-# Tailing factor of an analyte, drawn per peak when no range is asked
+# Tailing factor of a peak, drawn per peak when no range is asked
 # for: one plus a log-normal variate, with the median and the standard
-# deviation of its logarithm given below. A Pearson VII analyte fronts
+# deviation of its logarithm given below. A Pearson VII peak fronts
 # instead, at one minus the variate, with the probability below; an EMG
 # cannot. The values were chosen: half the tailing factors fall between
 # about 1.08 and 1.22, and about one in seven is above 1.3. For
@@ -143,7 +142,7 @@ PEAK_MODELS = ('emg', 'pearson7', 'gaussian')
 TF_EXCESS_MEDIAN = 0.13
 TF_EXCESS_LOG_SIGMA = 0.77
 FRONTING_SHARE = 0.02
-# Shape parameter of a Pearson VII analyte, drawn log-uniformly, so that
+# Shape parameter of a Pearson VII peak, drawn log-uniformly, so that
 # heavy tails and the near-Gaussian limit are equally likely per decade.
 # Chosen: a low m gives heavy, Lorentzian-like tails and a high m nearly
 # Gaussian peaks. Niezen et al. (2022, Table 2) kept m from 3.5 to 51
@@ -151,17 +150,17 @@ FRONTING_SHARE = 0.02
 # and 1000.
 PEARSON7_M_RANGE = (4., 1000.)
 # The peak shapes of a dataset: the model, the range the tailing factor
-# of each analyte is drawn in uniformly (None draws it as above), and
+# of each peak is drawn in uniformly (None draws it as above), and
 # the range of the Pearson VII shape parameter.
 DEFAULT_SHAPES = {'model': 'emg', 'tailing_factor': None,
                   'pearson_m': PEARSON7_M_RANGE}
-# Probability that an analyte may overlap the others, chosen. The peaks
+# Probability that a peak may overlap the others, chosen. The peaks
 # of Komsta (2011, p. 724, "Synthetic Data") have "a slight probability
 # to be overlapped", without a value.
 OVERLAP_PROB = 0.1
-# The peak layout of a dataset: the analyte count (None draws it, see
+# The peak layout of a dataset: the peak count (None draws it, see
 # `N_PEAKS_RANGE`), the plate model, which brings the dead time and the
-# injection artifact, and the probability that an analyte may overlap
+# t0 disturbance, and the probability that a peak may overlap
 # its neighbours.
 DEFAULT_LAYOUT = {'n_peaks': None, 'plate_model': False,
                   'overlap_prob': OVERLAP_PROB}
@@ -297,10 +296,10 @@ def pearson7_peak(t: np.ndarray, tc: float, sigma: float, m: float,
     return height * np.clip((y - floor) / (1. - floor), 0., None)
 
 
-def analyte_peak(t: np.ndarray, tc: float, sigma: float, shape: dict,
+def peak_profile(t: np.ndarray, tc: float, sigma: float, shape: dict,
                  height: float) -> np.ndarray:
     """
-    Evaluate one analyte peak in the model its `shape` names.
+    Evaluate one peak in the model its `shape` names.
 
     Parameters
     ----------
@@ -442,13 +441,13 @@ def _unit_profile(shape: dict):
     Parameters
     ----------
     shape : dict
-        As in `analyte_peak`.
+        As in `peak_profile`.
 
     Returns
     -------
     f : callable
         The profile as a function of a scalar time, in sigmas from the
-        centre of `analyte_peak`.
+        centre of `peak_profile`.
     apex : float
         Time of its maximum, found by bounded minimization for ``emg``.
 
@@ -488,7 +487,7 @@ def _shape_edges(shape: dict, fracs: tuple[float, ...]
     Parameters
     ----------
     shape : dict
-        As in `analyte_peak`.
+        As in `peak_profile`.
     fracs : tuple of float
         The levels, as fractions of the height.
 
@@ -527,7 +526,7 @@ def shape_factors(shape: dict) -> tuple[float, float]:
     Parameters
     ----------
     shape : dict
-        As in `analyte_peak`.
+        As in `peak_profile`.
 
     Returns
     -------
@@ -549,7 +548,7 @@ def shape_tailing_factor(shape: dict) -> float:
     Parameters
     ----------
     shape : dict
-        As in `analyte_peak`.
+        As in `peak_profile`.
 
     Returns
     -------
@@ -582,7 +581,7 @@ def shape_for_tf(model: str, tf: float, m: float | None = None) -> dict:
     Returns
     -------
     shape : dict
-        As in `analyte_peak`.
+        As in `peak_profile`.
 
     Raises
     ------
@@ -638,14 +637,14 @@ def shape_for_tf(model: str, tf: float, m: float | None = None) -> dict:
 
 def draw_shape(rng: np.random.Generator, shapes: dict) -> dict:
     """
-    Draw the shape of one analyte.
+    Draw the shape of one peak.
 
     ``gaussian`` draws nothing. ``pearson7`` first draws its shape
     parameter log-uniformly in ``shapes['pearson_m']``. Both asymmetric
     models then draw a tailing factor, uniformly in
     ``shapes['tailing_factor']`` when it gives a range, else as one plus
     a log-normal variate (`TF_EXCESS_MEDIAN`, `TF_EXCESS_LOG_SIGMA`);
-    a ``pearson7`` analyte fronts at one minus it with probability
+    a ``pearson7`` peak fronts at one minus it with probability
     `FRONTING_SHARE`. The tailing factor is converted to the model's
     parameter with `shape_for_tf`. In the default draw a value out of
     the model's reach is drawn again, so the distribution is cut at that
@@ -661,7 +660,7 @@ def draw_shape(rng: np.random.Generator, shapes: dict) -> dict:
     Returns
     -------
     shape : dict
-        As in `analyte_peak`.
+        As in `peak_profile`.
 
     Raises
     ------
@@ -694,7 +693,8 @@ def draw_shape(rng: np.random.Generator, shapes: dict) -> dict:
 def draw_height(rng: np.random.Generator, noise_sigma: float,
                 height_max: float) -> float:
     """
-    Draw the height of one analyte, or of the artifact spike.
+    Draw the height of one peak, or of the positive lobe of the t0
+    disturbance.
 
     Log-uniform from `height_max` over `HEIGHT_SPAN`, or `MIN_SNR` times
     `noise_sigma` when that is higher, to `height_max`; see `HEIGHT_MAX`.
@@ -798,11 +798,11 @@ def erb_baseline(x: np.ndarray, kind: int,
 
 def _dip_scale(pos: np.ndarray, neg: np.ndarray, ratio: float) -> float:
     """
-    Scale the dip so the artifact shows a given dip-to-spike ratio.
+    Scale the dip so the t0 disturbance shows a given dip-to-peak ratio.
 
-    The two lobes overlap, so the dip eats into the spike and a dip
-    drawn at ``ratio`` times the spike height shows a larger ratio on
-    the trace. The depth of ``pos - c * neg`` below zero grows with
+    The two lobes overlap, so the dip eats into the positive lobe and a
+    dip drawn at ``ratio`` times its height shows a larger ratio on the
+    trace. The depth of ``pos - c * neg`` below zero grows with
     ``c`` and its height above zero shrinks, so exactly one ``c`` makes
     the depth ``ratio`` times the height.
 
@@ -813,7 +813,8 @@ def _dip_scale(pos: np.ndarray, neg: np.ndarray, ratio: float) -> float:
     neg : numpy.ndarray, shape (N,)
         The negative lobe, of unit height.
     ratio : float
-        Dip depth over spike height, as the trace shows them.
+        Dip depth over the height of the positive lobe, as the trace
+        shows them.
 
     Returns
     -------
@@ -833,8 +834,8 @@ def _dip_scale(pos: np.ndarray, neg: np.ndarray, ratio: float) -> float:
 
     def excess(c):
         """
-        Dip depth minus `ratio` times spike height, with the dip lobe
-        at height `c`.
+        Dip depth minus `ratio` times the height of the positive lobe,
+        with the dip lobe at height `c`.
         """
         y = pos - c * neg
         return -y.min() - ratio * y.max()
@@ -845,28 +846,35 @@ def _dip_scale(pos: np.ndarray, neg: np.ndarray, ratio: float) -> float:
     return brentq(excess, 0., hi)
 
 
-def draw_artifact(rng: np.random.Generator, sigma: float, height: float
-                  ) -> dict:
+def draw_t0_disturbance(rng: np.random.Generator, sigma: float,
+                        height: float) -> dict:
     """
-    Draw the bipolar injection artifact, relative to its dead time.
+    Draw the t0 disturbance, relative to the dead time.
 
-    A sharp positive spike at the dead time immediately followed by a
-    wider negative undershoot. The undershoot is 0 to 2 times as deep as
-    the spike is high, as the trace shows them, drawn as twice a
-    Beta(1, 3) variate so small dips are the most common. This law was
-    chosen. The negative lobe is genuine signal, which is why a
-    symmetric BEADS cost (``asymmetry=1``) is required: an asymmetric
-    cost would absorb it into the baseline.
+    A sharp positive lobe at the dead time immediately followed by a
+    wider negative lobe. The negative lobe is 0 to 2 times as deep as
+    the positive one is high, as the trace shows them, drawn as twice a
+    Beta(1, 3) variate so small dips are the most common. This law and
+    the shape were chosen. The negative lobe is genuine signal, which is
+    why a symmetric BEADS cost (``asymmetry=1``) is required: an
+    asymmetric cost would absorb it into the baseline.
+
+    Snyder, Kirkland & Dolan (2009) name the t0 disturbance. A sample
+    solvent that differs from the mobile phase gives extra peaks (Snyder,
+    Kirkland & Dolan 2009; Navarro-Huerta et al. 2017; Rimmer, Simmons &
+    Dorsey 2002), some of them negative (Snyder, Kirkland & Dolan 2009;
+    Navarro-Huerta et al. 2017).
 
     Parameters
     ----------
     rng : numpy.random.Generator
         Source of randomness.
     sigma : float
-        Standard deviation of the spike, in samples: that of an analyte
-        at its place, so the artifact keeps to the widths of the peaks.
+        Standard deviation of the positive lobe, in samples: that of a
+        peak at its place, so the t0 disturbance keeps to the widths of
+        the peaks.
     height : float
-        Height of the spike.
+        Height of the positive lobe.
 
     Returns
     -------
@@ -874,7 +882,7 @@ def draw_artifact(rng: np.random.Generator, sigma: float, height: float
         ``pos_sigma``, ``pos_tau``, ``pos_height``, ``neg_offset``
         (centre of the dip after the dead time), ``neg_sigma`` and
         ``dip_ratio``, in samples and signal units; see
-        `artifact_profile`.
+        `t0_profile`.
 
     """
     tau = rng.uniform(0.3, 0.8) * sigma
@@ -885,31 +893,31 @@ def draw_artifact(rng: np.random.Generator, sigma: float, height: float
             'neg_sigma': neg_sigma, 'dip_ratio': ratio}
 
 
-def artifact_profile(t: np.ndarray, t0: float, params: dict
-                     ) -> tuple[np.ndarray, list[dict]]:
+def t0_profile(t: np.ndarray, t0: float, params: dict
+               ) -> tuple[np.ndarray, list[dict]]:
     """
-    Evaluate the injection artifact at a dead time.
+    Evaluate the t0 disturbance at a dead time.
 
     The dip is scaled on the sampled trace, so the trace shows the drawn
-    dip-to-spike ratio (`_dip_scale`).
+    dip-to-peak ratio (`_dip_scale`).
 
     Parameters
     ----------
     t : array-like, shape (N,)
         Sample index.
     t0 : float
-        Dead time, the centre of the positive spike.
+        Dead time, the centre of the positive lobe.
     params : dict
-        As `draw_artifact` returns it.
+        As `draw_t0_disturbance` returns it.
 
     Returns
     -------
     contribution : numpy.ndarray, shape (N,)
-        The artifact, to add to the signal.
+        The t0 disturbance, to add to the signal.
     entries : list of dict
         Per-lobe parameter records for the truth file: ``height`` is the
         lobe's own, ``trace_height`` the one the trace shows, where the
-        dip lowers the spike. The negative lobe's entry also carries
+        dip lowers the positive lobe. The negative lobe's entry also carries
         ``dip_ratio``.
 
     """
@@ -923,18 +931,18 @@ def artifact_profile(t: np.ndarray, t0: float, params: dict
                 'height': p['pos_height'],
                 'trace_height': float(trace.max()),
                 'fwhm_points': p['pos_sigma'] * _FWHM_PER_SIGMA,
-                'artifact': True},
+                't0_disturbance': True},
                {'tc': neg_tc, 'sigma': p['neg_sigma'],
                 'tau': 0.5 * p['neg_sigma'], 'height': -neg_h,
                 'trace_height': float(trace.min()),
                 'fwhm_points': p['neg_sigma'] * _FWHM_PER_SIGMA,
-                'dip_ratio': p['dip_ratio'], 'artifact': True}]
+                'dip_ratio': p['dip_ratio'], 't0_disturbance': True}]
     return trace, entries
 
 
-def artifact_extent(params: dict, noise_sigma: float) -> tuple[float, float]:
+def t0_extent(params: dict, noise_sigma: float) -> tuple[float, float]:
     """
-    How far the artifact stands out of the noise around its dead time.
+    How far the t0 disturbance stands out of the noise around t0.
 
     Measured on a grid centred on the dead time, wide enough that both
     lobes are back far below any noise level at its ends: fifty times
@@ -944,21 +952,22 @@ def artifact_extent(params: dict, noise_sigma: float) -> tuple[float, float]:
     Parameters
     ----------
     params : dict
-        As `draw_artifact` returns it.
+        As `draw_t0_disturbance` returns it.
     noise_sigma : float
-        Noise standard deviation, the level the artifact must exceed.
+        Noise standard deviation, the level the t0 disturbance must
+        exceed.
 
     Returns
     -------
     lead, trail : float
-        Samples before and after the dead time where the artifact still
+        Samples before and after the dead time where the t0 peak still
         exceeds the noise, each plus one sample, so the extent holds at
         any position of the dead time between two samples.
 
     """
     half = int(np.ceil(50. * params['neg_sigma'] * _FWHM_PER_SIGMA))
     r = np.arange(-half, half + 1, dtype=float)
-    contrib, _ = artifact_profile(r, 0., params)
+    contrib, _ = t0_profile(r, 0., params)
     above = np.nonzero(np.abs(contrib) > noise_sigma)[0]
     if not above.size:
         return 1., 1.
@@ -972,34 +981,34 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
                    layout: dict = DEFAULT_LAYOUT
                    ) -> tuple[np.ndarray, np.ndarray, list[dict], dict]:
     """
-    Build the peak component: the analytes and the injection artifact.
+    Build the peak component: the peaks and the t0 disturbance.
 
     Everything a chromatogram contains except its baseline and its
     noise, on the sample index.
 
-    The analyte count is drawn uniformly in `N_PEAKS_RANGE`, from 0 with
+    The peak count is drawn uniformly in `N_PEAKS_RANGE`, from 0 with
     the plate model, and ``layout['n_peaks']`` replaces it when given; the
     draw is taken either way. Another count draws other spots, widths and
     heights; the baseline and the noise keep their own draws.
-    One spot per analyte, plus one, is drawn uniformly over the record.
+    One spot per peak, plus one, is drawn uniformly over the record.
     With the plate model, the dead time, the transit time of an
     unretained species, before which nothing elutes, is one of the spots
-    in the first `DEAD_TIME_SHARE` of the record whose artifact overlaps
+    in the first `DEAD_TIME_SHARE` of the record whose t0 disturbance overlaps
     neither the first nor the last `BORDER_MARGIN` samples, picked at
     random; the earlier spots are discarded. Without it, the last spot
-    is discarded and the analytes may sit anywhere. The
+    is discarded and the peaks may sit anywhere. The
     spots are drawn again when none can be the dead time.
 
-    Each analyte stays where it was drawn, or where the Notes below move
+    Each peak stays where it was drawn, or where the Notes below move
     it, or is dropped, in the order of the draw, which is random along
     the record. It is dropped when:
 
     - it is above the noise in the first or the last `BORDER_MARGIN`
-      samples, or before the injection artifact is over;
-    - its resolution from an analyte already kept is below
+      samples, or before the t0 disturbance is over;
+    - its resolution from a peak already kept is below
       `MIN_RESOLUTION` and it may not overlap;
     - keeping it would take the coverage above `MAX_COVERAGE`. The
-      placement stops there, and every analyte after it is dropped too.
+      placement stops there, and every peak after it is dropped too.
 
     Parameters
     ----------
@@ -1025,10 +1034,10 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
     t : numpy.ndarray, shape (N,)
         Sample index, as floats.
     signal : numpy.ndarray, shape (N,)
-        Analytes plus the injection artifact.
+        The peaks plus the t0 disturbance.
     peaks : list of dict
-        Per-peak parameters; entries with ``artifact=True`` are the
-        two injection lobes, the others are analytes. Analytes also
+        Per-peak parameters; entries with ``t0_disturbance=True`` are the
+        two lobes of the t0 disturbance, the others are peaks. Peaks also
         carry ``apex``, ``fwhm_true_points``, ``half_left``,
         ``half_right``, measured on the noise-free profile, their
         ``tailing_factor`` and ``asymmetry_factor``, from the shape,
@@ -1036,9 +1045,9 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
         ``may_overlap``. For an EMG, ``tc`` and ``fwhm_points`` describe
         its Gaussian component, not the peak itself.
     info : dict
-        ``n_requested`` (analytes drawn), ``dropped_early``
+        ``n_requested`` (peaks drawn), ``dropped_early``
         (spots discarded before the dead time), ``dropped_cut``,
-        ``dropped_overlap`` and ``dropped_coverage`` (analytes dropped
+        ``dropped_overlap`` and ``dropped_coverage`` (peaks dropped
         for each reason above), ``n_plates`` (NaN without the plate
         model) and ``dead_time`` (NaN without a dead time).
 
@@ -1051,19 +1060,19 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
 
     Notes
     -----
-    A signal always holds a feature: when every analyte of a signal
+    A signal always holds a feature: when every peak of a signal
     without the plate model is dropped, they are drawn again.
 
     With the plate model, a spot narrower than `MIN_DRAWN_WIDTH` is
-    moved later, to where it is that wide (`_detectable`): a dead time
-    before it is picked, and an analyte after the dead time before the
-    placement (`_fit_detection`).
+    moved later, to where it is that wide (`_detectable`). A candidate
+    for the dead time is moved before it is picked, and a peak after the
+    dead time before the placement (`_fit_detection`).
 
     """
     plate = layout['plate_model']
     if n <= 2 * BORDER_MARGIN or (plate
                                   and DEAD_TIME_SHARE * n <= BORDER_MARGIN):
-        raise ValueError(f'no dead time or analyte fits a {n}-sample '
+        raise ValueError(f'no dead time or peak fits a {n}-sample '
                          f'record between its margins')
     t = np.arange(n, dtype=float)
     lo, hi = N_PEAKS_RANGE
@@ -1073,10 +1082,10 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
     for _ in range(_MAX_REDRAWS):
         # The extra spot is drawn either way.
         spots = rng.uniform(0., n - 1., n_peaks + 1)
-        specs, n_plates = _draw_analytes(spots, layout, noise_sigma, rng,
-                                         shapes, shape_rng, height_max)
+        specs, n_plates = _draw_peaks(spots, layout, noise_sigma, rng,
+                                      shapes, shape_rng, height_max)
         signal = np.zeros(n)
-        artifact = []
+        t0_entries = []
         t0 = float('nan')
         t_front = -np.inf
         early = 0
@@ -1086,11 +1095,11 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
                 tc, sigma = _detectable(spec, n_plates)
                 if not (BORDER_MARGIN <= tc < DEAD_TIME_SHARE * n):
                     continue
-                # As wide and as high as an analyte at its place.
+                # As wide and as high as a peak at its place.
                 spec['t0'] = tc
-                spec['artifact'] = draw_artifact(rng, sigma, spec['height'])
-                lead, trail = artifact_extent(spec['artifact'],
-                                              noise_sigma)
+                spec['t0_params'] = draw_t0_disturbance(rng, sigma,
+                                                        spec['height'])
+                lead, trail = t0_extent(spec['t0_params'], noise_sigma)
                 if (tc - lead >= BORDER_MARGIN
                         and tc + trail <= n - 1. - BORDER_MARGIN):
                     able.append(spec)
@@ -1102,32 +1111,32 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
             early = sum(q['tc'] < t0 for q in specs)
             specs = [q for q in specs if q['tc'] > t0]
             specs = _fit_detection(specs, n_plates)
-            contrib, artifact = artifact_profile(t, t0, start['artifact'])
+            contrib, t0_entries = t0_profile(t, t0, start['t0_params'])
             signal += contrib
             above = np.nonzero(np.abs(contrib) > noise_sigma)[0]
             t_front = t[above[-1]] if above.size else t0
         else:
             specs = specs[:-1]
-        kept, profiles, dropped = _keep_analytes(t, specs, t_front,
-                                                 noise_sigma)
+        kept, profiles, dropped = _place_peaks(t, specs, t_front,
+                                               noise_sigma)
         if kept or plate:
             break
     else:
-        raise ValueError(f'no dead time or analyte fits a {n}-sample '
+        raise ValueError(f'no dead time or peak fits a {n}-sample '
                          f'record in {_MAX_REDRAWS} draws')
     for y in profiles:
         signal += y
-    peaks = artifact + sorted(kept, key=lambda p: p['apex'])
+    peaks = t0_entries + sorted(kept, key=lambda p: p['apex'])
     return t, signal, peaks, {'n_requested': n_peaks,
                               'dropped_early': early, **dropped,
                               'n_plates': n_plates, 'dead_time': t0}
 
 
-def _keep_analytes(t: np.ndarray, specs: list[dict], t_front: float,
-                   noise_sigma: float
-                   ) -> tuple[list[dict], list[np.ndarray], dict]:
+def _place_peaks(t: np.ndarray, specs: list[dict], t_front: float,
+                 noise_sigma: float
+                 ) -> tuple[list[dict], list[np.ndarray], dict]:
     """
-    Keep the analytes that fit where they were drawn, drop the others.
+    Keep the peaks that fit where they were drawn, drop the others.
 
     See `peak_component` for the rules.
 
@@ -1136,16 +1145,16 @@ def _keep_analytes(t: np.ndarray, specs: list[dict], t_front: float,
     t : numpy.ndarray, shape (N,)
         Sample index.
     specs : list of dict
-        As `_draw_analytes` returns them.
+        As `_draw_peaks` returns them.
     t_front : float
-        End of the injection artifact, or of the dead time, samples.
+        End of the t0 disturbance, or the dead time, in samples.
     noise_sigma : float
         Noise standard deviation, the level a peak must be within.
 
     Returns
     -------
     kept : list of dict
-        Parameters of the kept analytes, in draw order.
+        Parameters of the kept peaks, in draw order.
     profiles : list of numpy.ndarray
         Their profiles.
     dropped : dict
@@ -1163,7 +1172,7 @@ def _keep_analytes(t: np.ndarray, specs: list[dict], t_front: float,
                              'dropped_coverage'), 0)
     for i, spec in enumerate(specs):
         shape = spec['shape']
-        y = analyte_peak(t, spec['tc'], spec['sigma'], shape,
+        y = peak_profile(t, spec['tc'], spec['sigma'], shape,
                          spec['height'])
         # A profile narrower than the sampling can miss every sample.
         if y.max() <= noise_sigma or y[quiet].max() > noise_sigma:
@@ -1175,7 +1184,7 @@ def _keep_analytes(t: np.ndarray, specs: list[dict], t_front: float,
             dropped['dropped_overlap'] += 1
             continue
         if _coverage(t, widths + [width]) > MAX_COVERAGE:
-            # Placement stops here: a narrower analyte drawn later could
+            # Placement stops here: a narrower peak drawn later could
             # still fit, which would favour narrow peaks.
             dropped['dropped_coverage'] = len(specs) - i
             break
@@ -1193,23 +1202,23 @@ def _keep_analytes(t: np.ndarray, specs: list[dict], t_front: float,
                       'tailing_factor': factors[0],
                       'asymmetry_factor': factors[1],
                       'may_overlap': spec['may_overlap'],
-                      'artifact': False})
+                      't0_disturbance': False})
         kept.append(entry)
         profiles.append(y)
         widths.append(width)
     return kept, profiles, dropped
 
 
-def _draw_analytes(centres: np.ndarray, layout: dict, noise_sigma: float,
-                   rng: np.random.Generator,
-                   shapes: dict = DEFAULT_SHAPES,
-                   shape_rng: np.random.Generator | None = None,
-                   height_max: float = HEIGHT_MAX[1]
-                   ) -> tuple[list[dict], float]:
+def _draw_peaks(centres: np.ndarray, layout: dict, noise_sigma: float,
+                rng: np.random.Generator,
+                shapes: dict = DEFAULT_SHAPES,
+                shape_rng: np.random.Generator | None = None,
+                height_max: float = HEIGHT_MAX[1]
+                ) -> tuple[list[dict], float]:
     """
-    Draw one analyte set: widths, tails, heights and overlap rights.
+    Draw one set of peaks: widths, tails, heights and overlap rights.
 
-    Every analyte takes the same draws from `rng` whatever the layout:
+    Every peak takes the same draws from `rng` whatever the layout:
     a width variate, a height and an overlap variate, after one plate
     number per signal.
 
@@ -1236,7 +1245,7 @@ def _draw_analytes(centres: np.ndarray, layout: dict, noise_sigma: float,
     Returns
     -------
     specs : list of dict
-        One per analyte, in the order of `centres`: ``tc``, ``sigma``,
+        One per peak, in the order of `centres`: ``tc``, ``sigma``,
         in samples, ``jitter`` (the factor on ``tc / sqrt(N)`` with the
         plate model, NaN without it), ``shape`` (see `draw_shape`),
         ``height`` (see `draw_height`) and ``may_overlap``.
@@ -1273,22 +1282,22 @@ def _draw_analytes(centres: np.ndarray, layout: dict, noise_sigma: float,
 
 def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
     """
-    Move the plate-model analytes too narrow for the peak detection.
+    Move the plate-model peaks too narrow for the peak detection.
 
     The peak detection of `weaselytics.baseline._relevant_regions` keeps
     no peak narrower than `_MIN_WIDTH` samples, measured at half
     prominence on its smoothed copy of the signal. Under the plate model
-    the width grows with the retention time, so an analyte whose FWHM is
+    the width grows with the retention time, so a peak whose FWHM is
     below `MIN_DRAWN_WIDTH` is moved later, to the first place where it
-    reaches it, with the plate number of the signal. The other analytes
+    reaches it, with the plate number of the signal. The other peaks
     keep their place and width. The FWHM is that of the Gaussian of the
-    analyte's ``sigma``; a Pearson VII (see `pearson7_width`) or an EMG
-    analyte is at least that wide.
+    peak's ``sigma``; a Pearson VII (see `pearson7_width`) or an EMG
+    peak is at least that wide.
 
     Parameters
     ----------
     specs : list of dict
-        The analytes after the dead time, as `_draw_analytes` returns
+        The peaks after the dead time, as `_draw_peaks` returns
         them with the plate model. Changed in place.
     n_plates : float
         The plate number of the signal.
@@ -1296,17 +1305,18 @@ def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
     Returns
     -------
     specs : list of dict
-        The same analytes, with ``tc`` and ``sigma`` updated where an
-        analyte was moved.
+        The same peaks, with ``tc`` and ``sigma`` updated where a peak
+        was moved.
 
     Notes
     -----
     The FWHM equals the width the detection measures only for an
-    isolated peak on a flat baseline. A moved analyte sits one sample
-    above the detection limit, so a weak one can still be missed, and a
-    peak on a slope or on another peak is measured otherwise.
+    isolated peak on a flat baseline. A moved peak is one sample wider
+    than the narrowest peak the detection keeps, so a weak one can still
+    be missed, and a peak on a slope or on another peak is measured
+    otherwise.
 
-    The moved analytes of a signal all land between 1.48 and 2.00
+    The moved peaks of a signal all land between 1.48 and 2.00
     times the square root of its plate number, in samples, for width
     factors from 0.85 to 1.15; the placement in `peak_component` then
     drops those that break its overlap rule.
@@ -1324,7 +1334,7 @@ def _detectable(spec: dict, n_plates: float) -> tuple[float, float]:
     Parameters
     ----------
     spec : dict
-        One spot, as `_draw_analytes` returns it with the plate model.
+        One spot, as `_draw_peaks` returns it with the plate model.
     n_plates : float
         The plate number of the signal.
 
@@ -1356,13 +1366,13 @@ def _detectable(spec: dict, n_plates: float) -> tuple[float, float]:
 # these EMG peaks tail, so the 2% is approximate.
 MIN_RESOLUTION = 1.0
 
-# Largest share of the record the analytes may cover, with `_coverage`.
-# Chosen: in 20000 simulated 2000-sample records of 30 Gaussian analytes
+# Largest share of the record the peaks may cover, with `_coverage`.
+# Chosen: in 20000 simulated 2000-sample records of 30 Gaussian peaks
 # of `FIXED_SIGMA_RANGE` placed at random, the largest coverage was 33%.
 MAX_COVERAGE = 0.33
 
-# Samples at each end of the record that no peak and no artifact may
-# overlap, chosen.
+# Samples at each end of the record that no peak and no t0 disturbance
+# may overlap, chosen.
 BORDER_MARGIN = 20
 # The dead time is picked in this first share of the record, chosen.
 DEAD_TIME_SHARE = 1. / 3.
@@ -1457,9 +1467,9 @@ def _coverage(t: np.ndarray, widths: list[tuple[float, float, float]]
     return covered / float(t[-1] - t[0])
 
 
-def _analyte_meta(t: np.ndarray, peaks: list[dict], info: dict) -> dict:
+def _peak_meta(t: np.ndarray, peaks: list[dict], info: dict) -> dict:
     """
-    Summarize the placed analytes of one peak component.
+    Summarize the placed peaks of one peak component.
 
     Parameters
     ----------
@@ -1473,21 +1483,20 @@ def _analyte_meta(t: np.ndarray, peaks: list[dict], info: dict) -> dict:
     Returns
     -------
     meta : dict
-        ``n_analytes``, ``rs_min`` (lowest resolution between adjacent
-        analytes, NaN below two), ``coverage`` (see `_coverage`),
+        ``n_peaks``, ``rs_min`` (lowest resolution between adjacent
+        peaks, NaN below two), ``coverage`` (see `_coverage`),
         everything in `info`, and ``tf_min`` and ``tf_max``, the range
-        of the analytes' tailing factors (NaN without analytes).
+        of the peaks' tailing factors (NaN without peaks).
 
     """
-    analytes = sorted((p['apex'], p['half_left'], p['half_right'])
-                      for p in peaks if not p.get('artifact', False))
+    bands = sorted((p['apex'], p['half_left'], p['half_right'])
+                   for p in peaks if not p.get('t0_disturbance', False))
     tfs = [p['tailing_factor'] for p in peaks
-           if not p.get('artifact', False)]
-    rs_min = min((_resolution(a, b) for a, b in zip(analytes,
-                                                     analytes[1:])),
+           if not p.get('t0_disturbance', False)]
+    rs_min = min((_resolution(a, b) for a, b in zip(bands, bands[1:])),
                  default=float('nan'))
-    return {'n_analytes': len(analytes), 'rs_min': float(rs_min),
-            'coverage': _coverage(t, analytes), **info,
+    return {'n_peaks': len(bands), 'rs_min': float(rs_min),
+            'coverage': _coverage(t, bands), **info,
             'tf_min': min(tfs, default=float('nan')),
             'tf_max': max(tfs, default=float('nan'))}
 
@@ -1751,23 +1760,23 @@ def make_signal(n: int, baseline_type: int, noise_sigma: float | None,
         ``noise``, ``peaks`` and ``meta``.
 
         ``baseline`` alone is the truth a baseline estimator is scored
-        against. The injection artifact is part of ``signal``: it is a
+        against. The t0 disturbance is part of ``signal``: it is a
         sharp bipolar excursion that a low-pass baseline model is not
         meant to reproduce, and scoring on it would let one feature
-        dominate the error. Entries of ``peaks`` with ``artifact=True``
-        mark it.
+        dominate the error. Entries of ``peaks`` with
+        ``t0_disturbance=True`` mark it.
 
         ``meta`` holds the layout, the baseline type and what it drew
-        (``baseline_info``), ``n_requested`` (analytes drawn),
-        ``n_analytes`` (those kept) and the counts dropped for each
-        reason (`peak_component`), ``n_may_overlap`` (kept analytes
+        (``baseline_info``), ``n_requested`` (peaks drawn),
+        ``n_peaks`` (those kept) and the counts dropped for each
+        reason (`peak_component`), ``n_may_overlap`` (kept peaks
         allowed to overlap), ``n_plates`` and ``dead_time`` (NaN when
         unused), ``rs_min``, the lowest resolution between adjacent
-        analytes (NaN below two), ``coverage`` (`_coverage`),
-        ``sigma_min``, the narrowest analyte in
+        peaks (NaN below two), ``coverage`` (`_coverage`),
+        ``sigma_min``, the narrowest peak in
         samples, ``tf_min`` and ``tf_max``, the range of their tailing
-        factors, and ``height_min_sigma``, the lowest analyte height over
-        the nominal `noise_sigma` (NaN without analytes).
+        factors, and ``height_min_sigma``, the lowest peak height over
+        the nominal `noise_sigma` (NaN without peaks).
 
     """
     # The shapes, the baseline and the noise draw from streams of their
@@ -1786,7 +1795,7 @@ def make_signal(n: int, baseline_type: int, noise_sigma: float | None,
                                             layout)
     noise = noise_rng.normal(0., noise_sigma, n)
     y = signal + baseline + noise
-    analytes = [p for p in peaks if not p['artifact']]
+    kept = [p for p in peaks if not p['t0_disturbance']]
     return {'x': t, 'y': y, 'signal': signal, 'baseline': baseline,
             'noise': noise, 'peaks': peaks,
             'meta': {'n_points': n,
@@ -1798,13 +1807,13 @@ def make_signal(n: int, baseline_type: int, noise_sigma: float | None,
                      'overlap_prob': layout['overlap_prob'],
                      'baseline_range': float(np.ptp(baseline)),
                      'height_min_sigma': min(
-                         (p['height'] / noise_sigma for p in analytes),
+                         (p['height'] / noise_sigma for p in kept),
                          default=float('nan')),
-                     'sigma_min': min((p['sigma'] for p in analytes),
+                     'sigma_min': min((p['sigma'] for p in kept),
                                       default=float('nan')),
                      'n_may_overlap': sum(p['may_overlap']
-                                          for p in analytes),
-                     **_analyte_meta(t, peaks, info)}}
+                                          for p in kept),
+                     **_peak_meta(t, peaks, info)}}
 
 
 def plot_signal(parts: dict, stem: str, out_path: str) -> None:
@@ -1814,7 +1823,7 @@ def plot_signal(parts: dict, stem: str, out_path: str) -> None:
     Produced unless ``--no-plot`` is given, so the synthetic data can be
     reviewed by eye before it is trusted for scoring. Shows the raw
     measured signal, the true baseline, and the true baseline-corrected
-    signal (peaks + noise), with the injection artifact marked.
+    signal (peaks + noise), with the t0 disturbance marked.
 
     Parameters
     ----------
@@ -1848,12 +1857,12 @@ def plot_signal(parts: dict, stem: str, out_path: str) -> None:
     ax1.set_ylabel('signal')
     ax1.legend(loc='upper right', fontsize=8)
 
-    # Mark the injection artifact, from three sigmas before the spike to
-    # three after the dip.
-    arts = [p for p in parts['peaks'] if p['artifact']]
-    if arts:
-        lo = arts[0]['tc'] - 3. * arts[0]['sigma']
-        hi = arts[1]['tc'] + 3. * arts[1]['sigma']
+    # Mark the t0 disturbance, from three sigmas before its positive lobe
+    # to three after the dip.
+    lobes = [p for p in parts['peaks'] if p['t0_disturbance']]
+    if lobes:
+        lo = lobes[0]['tc'] - 3. * lobes[0]['sigma']
+        hi = lobes[1]['tc'] + 3. * lobes[1]['sigma']
         for ax in (ax0, ax1):
             ax.axvspan(lo, hi, color='tab:orange', alpha=0.15)
 
@@ -1867,24 +1876,24 @@ MANIFEST_COLUMNS = ('stem', 'baseline_type', 'noise_case', 'n_points',
                     'noise_sigma', 'replicate', 'peak_model',
                     'plate_model',
                     'overlap_prob', 'n_requested',
-                    'n_analytes', 'dropped_early', 'dropped_cut',
+                    'n_peaks', 'dropped_early', 'dropped_cut',
                     'dropped_overlap', 'dropped_coverage',
                     'n_may_overlap', 'rs_min', 'coverage',
                     'n_plates', 'dead_time', 'sigma_min',
                     'tf_min', 'tf_max', 'height_min_sigma')
 
 
-def peak_label(n_analytes: int, artifact: bool) -> str:
+def peak_label(n_peaks: int, t0_disturbance: bool) -> str:
     """
-    The peak field of a signal name: the analytes kept, then ``a``
-    when the injection artifact is present.
+    The peak field of a signal name: the peaks kept, then ``a``
+    when the t0 disturbance is present.
 
     Parameters
     ----------
-    n_analytes : int
-        Analytes in the signal.
-    artifact : bool
-        Whether the signal carries the injection artifact.
+    n_peaks : int
+        Peaks in the signal.
+    t0_disturbance : bool
+        Whether the signal carries the t0 disturbance.
 
     Returns
     -------
@@ -1892,7 +1901,7 @@ def peak_label(n_analytes: int, artifact: bool) -> str:
         For example ``12`` or ``0a``.
 
     """
-    return f'{n_analytes}{"a" if artifact else ""}'
+    return f'{n_peaks}{"a" if t0_disturbance else ""}'
 
 
 def signal_stem(peaks: str, peak_model: str, baseline_type: int,
@@ -2084,26 +2093,26 @@ def main() -> None:
                              '(default: drawn per signal, '
                              f'{N_RANGE[0]} to {N_RANGE[1]})')
     parser.add_argument('--n-peaks', type=int, default=None, metavar='K',
-                        help='analytes drawn per signal, before any is '
+                        help='peaks drawn per signal, before any is '
                              'dropped (default: drawn '
                              f'uniformly, {N_PEAKS_RANGE[0]} to '
                              f'{N_PEAKS_RANGE[1]}, from 0 with --plate-model)')
     parser.add_argument('--plate-model', action='store_true',
                         help='widths from the plate model, sigma = tR / '
                              'sqrt(N), instead of drawn in samples, with '
-                             'the injection artifact at the dead time')
+                             'the t0 disturbance at the dead time')
     parser.add_argument('--overlap-prob', type=float, default=OVERLAP_PROB,
                         metavar='P',
-                        help='probability that an analyte may overlap its '
+                        help='probability that a peak may overlap its '
                              'neighbours, skipping the resolution floor '
                              f'(default: {OVERLAP_PROB:g})')
     parser.add_argument('--peak-model', choices=PEAK_MODELS,
                         default='emg',
-                        help='shape of the analyte peaks; gaussian turns '
+                        help='shape of the peaks; gaussian turns '
                              'the asymmetry off (default: emg)')
     parser.add_argument('--tailing-factor', type=float, nargs=2,
                         metavar=('LO', 'HI'), default=None,
-                        help='draw each analyte\'s tailing factor '
+                        help='draw each peak\'s tailing factor '
                              'uniformly in LO to HI; below 1 fronts, '
                              'pearson7 only (default: 1 plus a log-normal '
                              'variate, see TF_EXCESS_MEDIAN)')
@@ -2186,7 +2195,7 @@ def main() -> None:
             parts = make_signal(n, bt, None, rng, shapes=shapes,
                                 layout=layout, snr=ns)
             stem = signal_stem(
-                peak_label(parts['meta']['n_analytes'], args.plate_model),
+                peak_label(parts['meta']['n_peaks'], args.plate_model),
                 args.peak_model, bt, nk, n, rep)
             with open(os.path.join(sig_dir, f'{stem}.txt'), 'w') as f:
                 for xi, yi in zip(parts['x'], parts['y']):

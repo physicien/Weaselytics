@@ -212,9 +212,9 @@ def draw(path: str, title: str, x: np.ndarray, s: np.ndarray,
     if synth:
         lo = float(np.min(s))
         for q in json.loads(str(truth['peaks'])):
-            if q['artifact'] and q['height'] < 0:
+            if q['t0_disturbance'] and q['height'] < 0:
                 continue
-            a = q['tc'] if q['artifact'] else q['apex']
+            a = q['tc'] if q['t0_disturbance'] else q['apex']
             ax.plot(x[int(round(a))], lo, '^', color='k', ms=7)
         h[0:1] = [Patch(color=USED, alpha=0.5),
                   Patch(color=ONPEAK, alpha=0.5)]

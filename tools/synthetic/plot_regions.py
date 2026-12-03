@@ -23,8 +23,8 @@ On a synthetic set the truth file adds:
   peak with no detected apex within its own FWHM). A signal can be in
   several.
 
-The true peaks are every analyte (``apex``, ``fwhm_true_points``) and
-the positive lobe of the injection (``tc``, ``fwhm_points``). The dip is
+The true peaks are the drawn peaks (``apex``, ``fwhm_true_points``) and
+the positive lobe of the t0 disturbance (``tc``, ``fwhm_points``). The dip is
 not a peak.
 
 Usage
@@ -80,13 +80,13 @@ def true_peaks(peaks: list[dict]) -> list[tuple[float, float]]:
     Returns
     -------
     list of (float, float)
-        Apex and FWHM in samples, analytes and the positive injection
-        lobe; the negative lobe is left out.
+        Apex and FWHM in samples, of the peaks and of the positive lobe
+        of the t0 disturbance; the negative lobe is left out.
 
     """
     out = []
     for q in peaks:
-        if q['artifact']:
+        if q['t0_disturbance']:
             if q['height'] > 0:
                 out.append((q['tc'], q['fwhm_points']))
         else:

@@ -568,7 +568,7 @@ class TestFitDetection:
         wide = dict(specs[1])
         out = synth._fit_detection(specs, 10000.)
         assert out[0]['tc'] > 100.
-        assert self._fwhm(out[0]) == pytest.approx(synth._MIN_WIDTH)
+        assert self._fwhm(out[0]) == pytest.approx(synth.MIN_DRAWN_WIDTH)
         # Still on the plate law, with the same plate number.
         assert out[0]['sigma'] == pytest.approx(
             out[0]['jitter'] * out[0]['tc'] / np.sqrt(10000.))
@@ -583,7 +583,7 @@ class TestFitDetection:
                                   np.random.default_rng(s), shapes=shapes,
                                   layout=_layout(plate_model=True))
             for p in _analytes(d):
-                assert p['fwhm_true_points'] >= synth._MIN_WIDTH - 1e-6
+                assert p['fwhm_true_points'] >= synth.MIN_DRAWN_WIDTH - 1e-6
 
     def test_no_injection_spike_is_too_narrow(self):
         moved = 0
@@ -595,8 +595,8 @@ class TestFitDetection:
                                   layout=_layout(plate_model=True))
             spike = d['peaks'][0]
             assert spike['artifact'] and spike['height'] > 0
-            assert spike['fwhm_points'] >= synth._MIN_WIDTH - 1e-6
-            moved += spike['fwhm_points'] == pytest.approx(synth._MIN_WIDTH)
+            assert spike['fwhm_points'] >= synth.MIN_DRAWN_WIDTH - 1e-6
+            moved += spike['fwhm_points'] == pytest.approx(synth.MIN_DRAWN_WIDTH)
             # The dead time still comes before every analyte.
             assert all(p['tc'] > spike['tc'] for p in _analytes(d))
         assert moved > 0

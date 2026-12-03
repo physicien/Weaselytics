@@ -37,9 +37,9 @@ Between 1 and 30 peaks are drawn per signal, as in the simulated chromatograms o
 
 **Shape.** `--peak-model` chooses an exponentially-modified Gaussian (`emg`, the default), a modified Pearson VII (`pearson7`) or a Gaussian (`gaussian`). Each peak draws its tailing factor, so that most tail a little and a few strongly; `--tailing-factor LO HI` draws it in a range instead.
 
-**Width.** By default the width is drawn in samples, at every record length. With `--plate-model` it follows σ = tR / √N, with tR counted from the first sample (Snyder et al. \[[3](#snyder)\]), so the first peaks are sharp and the late ones broad. A peak or a dead time narrower than the narrowest peak the detection keeps, 3 samples at half height, is moved later, to where it is that wide.
+**Width.** By default the width is drawn in samples, at every record length. With `--plate-model` it follows σ = tR / √N, with tR counted from the first sample (Snyder et al. \[[3](#snyder)\]), so the first peaks are sharp and the late ones broad. A peak or a dead time narrower than 4 samples at half height, one sample above the narrowest peak the detection keeps, is moved later, to where it is that wide.
 
-**Height.** Heights are drawn evenly on a log scale, in a range set by the baseline type, so that the tallest peaks typically stand 5 to 10 times as high as the baseline is large. No peak is below three standard deviations of the noise of its signal (MacDougall et al. \[[5](#macdougall)\]).
+**Height.** Heights are drawn evenly on a log scale, in a range set by the baseline type, so that the tallest peaks typically stand 5 to 10 times as high as the baseline is large. No peak is below six standard deviations of the noise of its signal, the prominence the detection asks for: twice the limit of detection of MacDougall et al. \[[5](#macdougall)\].
 
 **Placement.** Each peak stays where it was drawn or is dropped. It is dropped when it rises above the noise in the first or the last 20 samples, when its resolution from a peak already kept is below 1, unless it is one of the share `--overlap-prob` allows to overlap (10% by default), or when it would take the peaks above 33% of the record. The placement stops at the first peak that does. The name of a signal gives the number of peaks left.
 

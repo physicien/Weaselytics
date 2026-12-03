@@ -28,9 +28,10 @@ log-normal variate; `--tailing-factor` draws it uniformly in a range
 instead. Their widths are drawn in samples, or follow the plate model,
 sigma = tR / sqrt(N) (Snyder, Kirkland & Dolan 2009, Eqs. 2.9b and
 2.10), with `--plate-model`; an analyte or a dead time narrower there
-than the narrowest peak the detection of `weaselytics.baseline` keeps
-is moved later, to where it is that wide. Otherwise each analyte stays where it
-was drawn or is dropped. It must return to the noise before the 20
+than `MIN_DRAWN_WIDTH`, one sample above the narrowest peak the
+detection of `weaselytics.baseline` keeps, is moved later, to where it
+is that wide. Otherwise each analyte stays where it was drawn or is
+dropped. It must return to the noise before the 20
 samples at each end of the record, and keep a resolution of at least 1
 from the others. A share of the analytes, `--overlap-prob`, may
 overlap. The placement stops at the first analyte that would take the
@@ -78,7 +79,7 @@ from scipy.optimize import brentq, minimize_scalar  # noqa: E402
 from scipy.special import erfc, erfcx  # noqa: E402
 from scipy.stats import exponnorm, skewnorm  # noqa: E402
 
-from weaselytics.baseline import _MIN_WIDTH  # noqa: E402
+from weaselytics.baseline import _MIN_PROM_NOISE, _MIN_WIDTH  # noqa: E402
 from weaselytics.peakfitting import pearson7  # noqa: E402
 
 # Analytes per signal, drawn uniformly unless `--n-peaks` fixes the
@@ -107,17 +108,25 @@ NOISE_CASES = {'snr30': 30., 'snr25': 25., 'snr20': 20.}
 # per type, is ten times the typical size of its baselines, and the lower
 # end is it over `HEIGHT_SPAN`. Chosen by eye to match the contrast and
 # the spread of heights in Ning et al. (2014, Figs. 5 and 6). No height is
-# drawn below `MIN_SNR` noise standard deviations: MacDougall et al.
-# (1980, Eq. (9)) place the limit of detection three standard deviations
-# of the blank above it. Snyder, Kirkland & Dolan (2009, §11.2.5.1) call
-# S/N = 3 a commonly accepted definition of the limit of detection. They
-# measure the noise peak to peak (§4.2.3.1, Fig. 4.7), which is larger
-# than the standard deviation, so their limit sits above this floor.
+# drawn below `MIN_SNR` noise standard deviations, the prominence the
+# peak detection of `weaselytics.baseline` asks for (`_MIN_PROM_NOISE`):
+# twice the limit of detection, which MacDougall et al. (1980, Eq. (9))
+# place three standard deviations of the blank above it. Snyder, Kirkland
+# & Dolan (2009, §11.2.5.1) call S/N = 3 a commonly accepted definition
+# of the limit of detection. They measure the noise peak to peak
+# (§4.2.3.1, Fig. 4.7), which is larger than the standard deviation.
 HEIGHT_MAX = {1: 40., 2: 90., 3: 50., 4: 80., 5: 120.}
 HEIGHT_SPAN = 60.
-MIN_SNR = 3.
+MIN_SNR = _MIN_PROM_NOISE
 
 _FWHM_PER_SIGMA = 2.3548
+
+# Narrowest FWHM, in samples, of a plate-model analyte or injection
+# spike: one sample above `_MIN_WIDTH`, the narrowest peak the peak
+# detection keeps. Chosen, because the smoothing of the detection narrows
+# a peak, and the dip after the injection spike narrows the spike
+# further.
+MIN_DRAWN_WIDTH = _MIN_WIDTH + 1
 
 # Shapes of the analyte peaks, chosen with `--peak-model`; see
 # `analyte_peak`.
@@ -1045,10 +1054,10 @@ def peak_component(n: int, rng: np.random.Generator, noise_sigma: float,
     A signal always holds a feature: when every analyte of a signal
     without the plate model is dropped, they are drawn again.
 
-    With the plate model, a spot narrower than the narrowest peak the
-    detection keeps is moved later, to where it is that wide
-    (`_detectable`): a dead time before it is picked, and an analyte
-    after the dead time before the placement (`_fit_detection`).
+    With the plate model, a spot narrower than `MIN_DRAWN_WIDTH` is
+    moved later, to where it is that wide (`_detectable`): a dead time
+    before it is picked, and an analyte after the dead time before the
+    placement (`_fit_detection`).
 
     """
     plate = layout['plate_model']
@@ -1270,11 +1279,11 @@ def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
     no peak narrower than `_MIN_WIDTH` samples, measured at half
     prominence on its smoothed copy of the signal. Under the plate model
     the width grows with the retention time, so an analyte whose FWHM is
-    below that is moved later, to the first place where it reaches it,
-    with the plate number of the signal. The other analytes keep their
-    place and width. The FWHM is that of the Gaussian of the analyte's
-    ``sigma``; a Pearson VII (see `pearson7_width`) or an EMG analyte is
-    at least that wide.
+    below `MIN_DRAWN_WIDTH` is moved later, to the first place where it
+    reaches it, with the plate number of the signal. The other analytes
+    keep their place and width. The FWHM is that of the Gaussian of the
+    analyte's ``sigma``; a Pearson VII (see `pearson7_width`) or an EMG
+    analyte is at least that wide.
 
     Parameters
     ----------
@@ -1293,11 +1302,11 @@ def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
     Notes
     -----
     The FWHM equals the width the detection measures only for an
-    isolated peak on a flat baseline. A moved analyte sits at the
-    detection limit, so a weak one can still be missed, and a peak on a
-    slope or on another peak is measured otherwise.
+    isolated peak on a flat baseline. A moved analyte sits one sample
+    above the detection limit, so a weak one can still be missed, and a
+    peak on a slope or on another peak is measured otherwise.
 
-    The moved analytes of a signal all land between 1.11 and 1.50
+    The moved analytes of a signal all land between 1.48 and 2.00
     times the square root of its plate number, in samples, for width
     factors from 0.85 to 1.15; the placement in `peak_component` then
     drops those that break its overlap rule.
@@ -1322,12 +1331,12 @@ def _detectable(spec: dict, n_plates: float) -> tuple[float, float]:
     Returns
     -------
     tc, sigma : float
-        Those of `spec` when its FWHM reaches `_MIN_WIDTH` samples;
+        Those of `spec` when its FWHM reaches `MIN_DRAWN_WIDTH`;
         otherwise the first place where it does, and the width there.
 
     """
-    tc_min = _MIN_WIDTH * np.sqrt(n_plates) / (_FWHM_PER_SIGMA
-                                               * spec['jitter'])
+    tc_min = MIN_DRAWN_WIDTH * np.sqrt(n_plates) / (_FWHM_PER_SIGMA
+                                                    * spec['jitter'])
     if spec['tc'] >= tc_min:
         return spec['tc'], spec['sigma']
     return float(tc_min), float(spec['jitter'] * tc_min / np.sqrt(n_plates))

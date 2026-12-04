@@ -556,8 +556,8 @@ def _drop_enclosing(peaks: np.ndarray, widths: np.ndarray,
     half-width, but never a taller peak. Structure that does, such as a
     wave of the baseline with peaks on it, is not a peak, and the peaks
     it encloses are what should define the region. A large injection in
-    a strong solvent makes such structure, between the breakthrough peak
-    near the dead time and the retained peak [7]_.
+    a strong solvent can make such structure, between the breakthrough
+    peak near the dead time and the retained peak [7]_.
 
     Parameters
     ----------

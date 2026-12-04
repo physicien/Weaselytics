@@ -80,7 +80,8 @@ _SENSITIVITY_VERSION = "sens-1"
 
 # Prominence a peak needs, in units of the noise. Kaiser [6] and
 # MacDougall et al. [5] set the limit of detection at 3, with a 7% risk
-# of a false peak according to [5]. Chosen: 6.
+# of a false positive and of a false negative according to [5].
+# Chosen: 6.
 _MIN_PROM_NOISE = 6.
 
 # Smallest width of a peak, in samples. Chosen.

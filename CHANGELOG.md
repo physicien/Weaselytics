@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.2.1 (2026-12-04)
+
+This is a patch version with a build fix.
+
+### Other Changes
+
+* The licence is given as an SPDX expression, and the `LICENSE` file ships with the package. The build needs setuptools 77 or newer.
+
 ## Version 0.2.0 (2026-12-04)
 
 This is a minor version with new features, bug fixes, breaking changes and documentation improvements.

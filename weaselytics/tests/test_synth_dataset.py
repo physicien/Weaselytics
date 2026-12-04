@@ -33,16 +33,16 @@ def _layout(**changes):
     return dict(synth.DEFAULT_LAYOUT, **changes)
 
 
-def _analytes(d):
-    return [p for p in d['peaks'] if not p['artifact']]
+def _peaks(d):
+    return [p for p in d['peaks'] if not p['t0_disturbance']]
 
 
 def _profile(t, p):
-    return synth.analyte_peak(t, p['tc'], p['sigma'], p['shape'],
+    return synth.peak_profile(t, p['tc'], p['sigma'], p['shape'],
                               p['height'])
 
 
-class TestArtifact:
+class TestT0Disturbance:
     @pytest.mark.parametrize("ratio", [0.05, 0.5, 1.0, 1.9])
     def test_trace_shows_the_drawn_ratio(self, ratio):
         t = np.arange(1200.)
@@ -55,46 +55,48 @@ class TestArtifact:
     def test_trace_shows_the_recorded_ratio(self):
         t = np.arange(1200.)
         for seed in range(50):
-            params = synth.draw_artifact(np.random.default_rng(seed), 3.4, 2.)
-            y, entries = synth.artifact_profile(t, 540.3, params)
+            params = synth.draw_t0_disturbance(np.random.default_rng(seed),
+                                               3.4, 2.)
+            y, entries = synth.t0_profile(t, 540.3, params)
             ratio = entries[1]['dip_ratio']
             assert 0. <= ratio <= 2.
             assert -min(y.min(), 0.) / y.max() == pytest.approx(
                 ratio, rel=1e-6, abs=1e-9)
 
-    def test_the_artifact_is_as_wide_as_a_peak_at_its_place(self):
+    def test_the_t0_peak_is_as_wide_as_a_peak_at_its_place(self):
         for s in range(20):
             d = synth.make_signal(4000, 1, 0.02, np.random.default_rng(s),
                                   shapes=_GAUSSIAN,
                                   layout=_layout(plate_model=True))
-            spike = [p for p in d['peaks'] if p['artifact']][0]
+            lobe = [p for p in d['peaks'] if p['t0_disturbance']][0]
             plates = d['meta']['n_plates']
-            jitter = spike['sigma'] * np.sqrt(plates) / spike['tc']
+            jitter = lobe['sigma'] * np.sqrt(plates) / lobe['tc']
             assert 0.85 - 1e-9 <= jitter <= 1.15 + 1e-9
             hi = synth.HEIGHT_MAX[1]
-            assert hi / synth.HEIGHT_SPAN <= spike['height'] <= hi
+            assert hi / synth.HEIGHT_SPAN <= lobe['height'] <= hi
 
     def test_the_truth_records_what_the_trace_shows(self):
         t = np.arange(1200.)
         lower = 0
         for seed in range(50):
-            params = synth.draw_artifact(np.random.default_rng(seed), 3.4,
-                                         2.)
-            y, (spike, dip) = synth.artifact_profile(t, 540.3, params)
-            assert spike['trace_height'] == y.max()
+            params = synth.draw_t0_disturbance(np.random.default_rng(seed),
+                                               3.4, 2.)
+            y, (lobe, dip) = synth.t0_profile(t, 540.3, params)
+            assert lobe['trace_height'] == y.max()
             assert dip['trace_height'] == y.min()
-            assert spike['height'] == 2.
-            lower += spike['trace_height'] < 0.95 * spike['height']
+            assert lobe['height'] == 2.
+            lower += lobe['trace_height'] < 0.95 * lobe['height']
         assert lower > 10
 
     def test_extent_holds_at_any_phase(self):
         noise = 0.02
         for seed in range(20):
-            params = synth.draw_artifact(np.random.default_rng(seed), 3.4, 2.)
-            lead, trail = synth.artifact_extent(params, noise)
+            params = synth.draw_t0_disturbance(np.random.default_rng(seed),
+                                               3.4, 2.)
+            lead, trail = synth.t0_extent(params, noise)
             t = np.arange(2000.)
             for t0 in (300., 300.25, 300.5, 300.75):
-                y, _ = synth.artifact_profile(t, t0, params)
+                y, _ = synth.t0_profile(t, t0, params)
                 above = t[np.abs(y) > noise]
                 assert above[0] >= t0 - lead
                 assert above[-1] <= t0 + trail
@@ -258,29 +260,29 @@ class TestPeakComponent:
         d = synth.make_signal(700, 3, 0.02, np.random.default_rng(0))
         np.testing.assert_array_equal(d['x'], np.arange(700.))
 
-    def test_no_artifact_by_default(self):
+    def test_no_t0_disturbance_by_default(self):
         for s in range(20):
             d = synth.make_signal(1000, 1, 0.02, np.random.default_rng(s))
-            assert not any(p['artifact'] for p in d['peaks'])
+            assert not any(p['t0_disturbance'] for p in d['peaks'])
             assert np.isnan(d['meta']['dead_time'])
             assert d['meta']['n_requested'] >= synth.N_PEAKS_RANGE[0]
 
-    def test_the_artifact_is_the_first_feature(self):
+    def test_the_t0_disturbance_is_the_first_feature(self):
         noise = 0.02
         for s in range(30):
             d = synth.make_signal(1500, 1, noise, np.random.default_rng(s),
                                   layout=_layout(plate_model=True))
-            art = [p for p in d['peaks'] if p['artifact']]
-            assert len(art) == 2
-            assert art[0]['tc'] == d['meta']['dead_time']
+            lobes = [p for p in d['peaks'] if p['t0_disturbance']]
+            assert len(lobes) == 2
+            assert lobes[0]['tc'] == d['meta']['dead_time']
             t = d['x']
             front = np.abs(d['signal'] - sum(
-                (_profile(t, p) for p in _analytes(d)), np.zeros(len(t))))
+                (_profile(t, p) for p in _peaks(d)), np.zeros(len(t))))
             t_front = t[np.nonzero(front > noise)[0][-1]]
-            for p in _analytes(d):
+            for p in _peaks(d):
                 assert _profile(t, p)[t <= t_front].max() <= noise
 
-    def test_the_artifact_stays_inside_the_record(self):
+    def test_the_t0_disturbance_stays_inside_the_record(self):
         noise = 0.05
         for s in range(40):
             d = synth.make_signal(500, 1, noise, np.random.default_rng(s),
@@ -291,8 +293,8 @@ class TestPeakComponent:
     @pytest.mark.parametrize('model', synth.PEAK_MODELS)
     @pytest.mark.parametrize('layout', [dict(), dict(plate_model=True)])
     def test_the_margins_hold_no_feature(self, model, layout):
-        # Every peak and the artifact are within the noise in the first
-        # and the last BORDER_MARGIN samples.
+        # Every peak and the t0 disturbance are within the noise in the
+        # first and the last BORDER_MARGIN samples.
         noise = 0.02
         m = synth.BORDER_MARGIN
         shapes = dict(synth.DEFAULT_SHAPES, model=model)
@@ -301,7 +303,7 @@ class TestPeakComponent:
             n = int(rng.integers(500, 3000))
             d = synth.make_signal(n, 1, noise, rng, shapes=shapes,
                                   layout=_layout(**layout))
-            ys = [_profile(d['x'], p) for p in _analytes(d)]
+            ys = [_profile(d['x'], p) for p in _peaks(d)]
             ys.append(d['signal'] - sum(ys, np.zeros(n)))
             for y in ys:
                 assert np.abs(y[:m]).max() <= noise + 1e-12
@@ -314,7 +316,7 @@ class TestPeakComponent:
                                   layout=_layout(plate_model=True))
             t0 = d['meta']['dead_time']
             assert synth.BORDER_MARGIN <= t0 < 600. * synth.DEAD_TIME_SHARE
-            assert all(p['tc'] > t0 for p in _analytes(d))
+            assert all(p['tc'] > t0 for p in _peaks(d))
             assert d['meta']['dropped_early'] >= 0
 
     def test_the_dead_time_is_picked_at_random_among_the_spots(self):
@@ -326,9 +328,9 @@ class TestPeakComponent:
                  for s in range(60)]
         assert min(early) == 0 and max(early) > 3
 
-    def test_the_whole_artifact_clears_the_start_margin(self):
-        # A wide artifact at an early spot reaches into the margin: the
-        # spot is refused, not only its centre checked.
+    def test_the_whole_t0_disturbance_clears_the_start_margin(self):
+        # A wide t0 disturbance at an early spot reaches into the margin:
+        # the spot is refused, not only its centre checked.
         n, noise, m = 500, 0.02, synth.BORDER_MARGIN
         for s in range(200):
             d = synth.make_signal(
@@ -336,13 +338,13 @@ class TestPeakComponent:
                 layout=_layout(plate_model=True, n_peaks=0))
             assert np.abs(d['signal'][:m]).max() <= noise + 1e-12
 
-    def test_a_blank_holds_only_the_artifact(self):
+    def test_a_blank_holds_only_the_t0_disturbance(self):
         d = synth.make_signal(1500, 1, 0.02, np.random.default_rng(0),
                               layout=_layout(plate_model=True, n_peaks=0))
         assert len(d['peaks']) == 2
-        assert all(p['artifact'] for p in d['peaks'])
+        assert all(p['t0_disturbance'] for p in d['peaks'])
 
-    def test_a_record_too_short_for_the_artifact_is_refused(self):
+    def test_a_record_too_short_for_the_t0_disturbance_is_refused(self):
         with pytest.raises(ValueError, match='no dead time'):
             synth.make_signal(5, 1, 0.02, np.random.default_rng(0),
                               layout=_layout(plate_model=True))
@@ -381,7 +383,7 @@ class TestPeakComponent:
             n = int(rng.integers(500, 3000))
             d = synth.make_signal(n, 1, noise, rng, shapes=shapes,
                                   layout=_layout(plate_model=plate))
-            for p in _analytes(d):
+            for p in _peaks(d):
                 y = _profile(d['x'], p)
                 assert y[0] <= noise and y[-1] <= noise
 
@@ -394,22 +396,22 @@ class TestPeakComponent:
                                   shapes=shapes,
                                   layout=_layout(plate_model=True))
             t0 = d['meta']['dead_time']
-            for p in _analytes(d):
+            for p in _peaks(d):
                 assert _profile(d['x'], p)[d['x'] <= t0].max() <= noise
 
     @pytest.mark.parametrize('plate', [False, True])
-    def test_adjacent_analytes_are_resolved_at_p_0(self, plate):
+    def test_adjacent_peaks_are_resolved_at_p_0(self, plate):
         for s in range(8):
             rng = np.random.default_rng(s)
             n = int(rng.integers(500, 3000))
             d = synth.make_signal(n, 2, 0.02, rng,
                                   layout=_layout(plate_model=plate,
                                                  overlap_prob=0.))
-            if d['meta']['n_analytes'] >= 2:
+            if d['meta']['n_peaks'] >= 2:
                 assert d['meta']['rs_min'] >= synth.MIN_RESOLUTION - 1e-9
 
     def test_overlap_rights_follow_p(self):
-        specs, _ = synth._draw_analytes(
+        specs, _ = synth._draw_peaks(
             np.linspace(100., 2900., 2000), _layout(overlap_prob=0.2), 0.02,
             np.random.default_rng(3), _GAUSSIAN)
         assert np.mean([s['may_overlap'] for s in specs]) == pytest.approx(
@@ -422,8 +424,8 @@ class TestPeakComponent:
         assert min(rs) < synth.MIN_RESOLUTION
 
     def test_p_moves_only_the_overlap_rights(self):
-        # Every analyte takes its overlap variate whatever p, so at p = 0
-        # and at a p no analyte uses, the signals are identical.
+        # Every peak takes its overlap variate whatever p, so at p = 0
+        # and at a p no peak uses, the signals are identical.
         a = synth.make_signal(3000, 1, 0.02, np.random.default_rng(6),
                               layout=_layout(overlap_prob=0.))
         b = synth.make_signal(3000, 1, 0.02, np.random.default_rng(6),
@@ -434,7 +436,7 @@ class TestPeakComponent:
         lo, hi = synth.FIXED_SIGMA_RANGE
         for s in range(20):
             d = synth.make_signal(3000, 1, 0.02, np.random.default_rng(s))
-            for p in _analytes(d):
+            for p in _peaks(d):
                 assert lo <= p['sigma'] <= hi
 
     def test_plate_widths_grow_with_the_place(self):
@@ -443,7 +445,7 @@ class TestPeakComponent:
         n_plates = d['meta']['n_plates']
         assert synth.PLATE_NUMBER_RANGE[0] <= n_plates
         assert n_plates <= synth.PLATE_NUMBER_RANGE[1]
-        for p in _analytes(d):
+        for p in _peaks(d):
             jitter = p['sigma'] * np.sqrt(n_plates) / p['tc']
             assert 0.85 - 1e-9 <= jitter <= 1.15 + 1e-9
 
@@ -456,8 +458,8 @@ class TestPeakComponent:
                               layout=_layout(n_peaks=20, plate_model=True))
         np.testing.assert_array_equal(a['noise'], b['noise'])
         np.testing.assert_array_equal(a['baseline'], b['baseline'])
-        ha = {p['tc']: (p['height'], p['sigma']) for p in _analytes(a)}
-        hb = {p['tc']: (p['height'], p['sigma']) for p in _analytes(b)}
+        ha = {p['tc']: (p['height'], p['sigma']) for p in _peaks(a)}
+        hb = {p['tc']: (p['height'], p['sigma']) for p in _peaks(b)}
         shared = ha.keys() & hb.keys()
         assert shared
         assert all(ha[c][0] == hb[c][0] for c in shared)
@@ -479,9 +481,9 @@ class TestPeakComponent:
             top.append(m['coverage'])
             assert m['coverage'] <= synth.MAX_COVERAGE
             assert m['n_requested'] == 30 == (
-                m['n_analytes'] + m['dropped_early'] + m['dropped_cut']
+                m['n_peaks'] + m['dropped_early'] + m['dropped_cut']
                 + m['dropped_overlap'] + m['dropped_coverage'])
-            assert m['n_analytes'] == len(_analytes(d))
+            assert m['n_peaks'] == len(_peaks(d))
         assert max(top) > 0.8 * synth.MAX_COVERAGE
 
     def test_coverage_is_four_sigma_for_gaussians(self):
@@ -497,30 +499,30 @@ class TestPeakComponent:
 
     def test_peaks_keep_their_drawn_place(self):
         rng = np.random.default_rng(5)
-        specs, _ = synth._draw_analytes(rng.uniform(0., 999., 30),
+        specs, _ = synth._draw_peaks(rng.uniform(0., 999., 30),
                                         _layout(), 0.02, rng)
-        kept, _, _ = synth._keep_analytes(np.arange(1000.), specs, -np.inf,
+        kept, _, _ = synth._place_peaks(np.arange(1000.), specs, -np.inf,
                                           0.02)
         assert 0 < len(kept) < 30
         assert {p['tc'] for p in kept} <= {s['tc'] for s in specs}
 
     def test_the_cap_favours_no_part_of_the_record(self):
         # Dropping in the order of the draw leaves both halves as full.
-        tc = np.concatenate([[p['tc'] for p in _analytes(synth.make_signal(
+        tc = np.concatenate([[p['tc'] for p in _peaks(synth.make_signal(
             500, 1, 0.02, np.random.default_rng(s), shapes=_GAUSSIAN,
             layout=_layout(n_peaks=30, overlap_prob=1.)))]
             for s in range(200)])
         share = np.mean(tc < 249.5)
         assert share == pytest.approx(0.5, abs=4. * 0.5 / np.sqrt(len(tc)))
 
-    def test_a_signal_without_artifact_holds_a_peak(self):
+    def test_a_signal_without_t0_disturbance_holds_a_peak(self):
         for s in range(100):
             d = synth.make_signal(500, 1, 0.02, np.random.default_rng(s),
                                   layout=_layout(n_peaks=1))
-            assert d['meta']['n_analytes'] == 1
+            assert d['meta']['n_peaks'] == 1
 
     def test_a_record_too_short_for_a_peak_is_refused(self):
-        with pytest.raises(ValueError, match='no dead time or analyte'):
+        with pytest.raises(ValueError, match='no dead time or peak'):
             synth.make_signal(5, 1, 0.02, np.random.default_rng(0),
                               layout=_layout(n_peaks=1))
 
@@ -530,7 +532,7 @@ class TestPeakComponent:
         d = synth.make_signal(2000, 3, 0.02, np.random.default_rng(4),
                               layout=_layout(n_peaks=4))
         fine = np.linspace(d['x'][0], d['x'][-1], 40 * len(d['x']))
-        for p in _analytes(d):
+        for p in _peaks(d):
             y = _profile(fine, p)
             above = fine[y >= 0.5 * y.max()]
             assert p['apex'] == pytest.approx(fine[np.argmax(y)], abs=0.5)
@@ -545,14 +547,72 @@ class TestPeakComponent:
         assert lo <= min(n) and max(n) <= hi
 
 
+class TestFitDetection:
+    """No plate-model peak is narrower than the detection keeps."""
+
+    @staticmethod
+    def _specs(tcs, jitter=1.0):
+        return [{'tc': float(tc), 'jitter': jitter,
+                 'sigma': jitter * tc / np.sqrt(10000.)} for tc in tcs]
+
+    @staticmethod
+    def _fwhm(q):
+        return synth._FWHM_PER_SIGMA * q['sigma']
+
+    def test_wide_peaks_are_left_alone(self):
+        specs = self._specs([500., 900.])
+        before = [dict(q) for q in specs]
+        assert synth._fit_detection(specs, 10000.) == before
+
+    def test_only_the_narrow_peak_moves(self):
+        # tc = 100 at N = 10000: FWHM 2.35 samples.
+        specs = self._specs([100., 900.])
+        wide = dict(specs[1])
+        out = synth._fit_detection(specs, 10000.)
+        assert out[0]['tc'] > 100.
+        assert self._fwhm(out[0]) == pytest.approx(synth.MIN_DRAWN_WIDTH)
+        # Still on the plate law, with the same plate number.
+        assert out[0]['sigma'] == pytest.approx(
+            out[0]['jitter'] * out[0]['tc'] / np.sqrt(10000.))
+        assert out[1] == wide
+
+    @pytest.mark.parametrize('model', ['gaussian', 'emg', 'pearson7'])
+    def test_no_peak_of_a_signal_is_too_narrow(self, model):
+        # Short records, where the first peaks come early.
+        shapes = dict(synth.DEFAULT_SHAPES, model=model)
+        for s in range(40):
+            d = synth.make_signal(600 + 20 * s, 1, 0.02,
+                                  np.random.default_rng(s), shapes=shapes,
+                                  layout=_layout(plate_model=True))
+            for p in _peaks(d):
+                assert p['fwhm_true_points'] >= synth.MIN_DRAWN_WIDTH - 1e-6
+
+    def test_no_t0_peak_is_too_narrow(self):
+        moved = 0
+        for s in range(40):
+            d = synth.make_signal(600 + 20 * s, 1, 0.02,
+                                  np.random.default_rng(s),
+                                  shapes=dict(synth.DEFAULT_SHAPES,
+                                              model='gaussian'),
+                                  layout=_layout(plate_model=True))
+            lobe = d['peaks'][0]
+            assert lobe['t0_disturbance'] and lobe['height'] > 0
+            assert lobe['fwhm_points'] >= synth.MIN_DRAWN_WIDTH - 1e-6
+            moved += lobe['fwhm_points'] == pytest.approx(
+                synth.MIN_DRAWN_WIDTH)
+            # The dead time still comes before every peak.
+            assert all(p['tc'] > lobe['tc'] for p in _peaks(d))
+        assert moved > 0
+
+
 class TestPeakShapes:
-    """The analyte models, their tailing factor and the defaults."""
+    """The peak models, their tailing factor and the defaults."""
 
     _X = np.linspace(-60., 400., 400001)
 
     def _measured(self, shape):
         return synth.tailing_factor(
-            self._X, synth.analyte_peak(self._X, 0., 1., shape, 1.))
+            self._X, synth.peak_profile(self._X, 0., 1., shape, 1.))
 
     @pytest.mark.parametrize('tf', [1.05, 1.5, 3.0])
     def test_emg_reaches_the_asked_tailing_factor(self, tf):
@@ -576,7 +636,7 @@ class TestPeakShapes:
 
     @pytest.mark.parametrize('m', [1.5, 3.5, 51.])
     def test_symmetric_pearson7_has_the_plate_fwhm(self, m):
-        y = synth.analyte_peak(self._X, 0., 1.,
+        y = synth.peak_profile(self._X, 0., 1.,
                                {'model': 'pearson7', 'm': m, 'e': 0.}, 1.)
         _, left, right = synth._crossings(self._X, y, 0.5)
         assert right - left == pytest.approx(synth._FWHM_PER_SIGMA,
@@ -590,11 +650,11 @@ class TestPeakShapes:
         floor = synth.pearson7_floor(3.5, e)
         assert floor > 1e-3
         x = np.sign(e) * np.array([100., 1000., 10000.])
-        far = synth.analyte_peak(x, 0., 1., shape, 1.)
+        far = synth.peak_profile(x, 0., 1., shape, 1.)
         assert far[0] < floor
         assert far[0] > far[1] > far[2] > 0.
         assert far[1] * 1000. == pytest.approx(far[2] * 10000., rel=0.05)
-        y = synth.analyte_peak(self._X, 0., 1., shape, 1.)
+        y = synth.peak_profile(self._X, 0., 1., shape, 1.)
         assert y.max() == pytest.approx(1., abs=1e-6)
 
     def test_default_draws_are_reproducible(self):
@@ -602,16 +662,16 @@ class TestPeakShapes:
         # change in the order of the draws shows.
         d = synth.make_signal(1800, 1, 0.02, np.random.default_rng(7),
                               layout=_layout(n_peaks=8))
-        analytes = _analytes(d)
+        kept = _peaks(d)
         np.testing.assert_allclose(
-            [p['tailing_factor'] for p in analytes],
+            [p['tailing_factor'] for p in kept],
             [1.09269172, 1.67352800, 1.40167753, 1.02971691,
              1.16233298, 1.26674689, 1.08002844], rtol=1e-7)
         np.testing.assert_allclose(
-            [p['height'] for p in analytes],
+            [p['height'] for p in kept],
             [8.5160365307, 1.2846652281, 6.4285163028, 1.4656452129,
              5.0982938279, 0.7715315198, 1.8928030057], rtol=1e-9)
-        for p in analytes:
+        for p in kept:
             assert p['shape']['model'] == 'emg'
             assert p['tau'] == pytest.approx(
                 p['shape']['tau_ratio'] * p['sigma'])
@@ -658,7 +718,7 @@ class TestPeakShapes:
         for s in range(60):
             d = synth.make_signal(3000, kind, 0.02, np.random.default_rng(s),
                                   shapes=_GAUSSIAN)
-            h = [p['height'] for p in _analytes(d)]
+            h = [p['height'] for p in _peaks(d)]
             assert max(h) <= top
             c.append(max(h) / d['meta']['baseline_range'])
             assert d['meta']['height_min_sigma'] == pytest.approx(
@@ -687,26 +747,26 @@ class TestPeakShapes:
             np.testing.assert_array_equal(d['noise'], ref['noise'])
             np.testing.assert_array_equal(d['baseline'], ref['baseline'])
             assert d['meta']['dead_time'] == ref['meta']['dead_time']
-            mine = {p['tc']: p['height'] for p in _analytes(d)}
-            other = {p['tc']: p['height'] for p in _analytes(ref)}
+            mine = {p['tc']: p['height'] for p in _peaks(d)}
+            other = {p['tc']: p['height'] for p in _peaks(ref)}
             shared = mine.keys() & other.keys()
             assert shared
             assert all(mine[c] == other[c] for c in shared)
-            assert {p['shape']['model'] for p in _analytes(d)} == {m}
+            assert {p['shape']['model'] for p in _peaks(d)} == {m}
 
     def test_emg_factors_match_independent_values(self):
         # tau/sigma = 1.2, computed apart from the generator.
         tf, a_s = synth.shape_factors({'model': 'emg', 'tau_ratio': 1.2})
         assert tf == pytest.approx(1.3095, abs=1e-4)
         assert a_s == pytest.approx(1.4935, abs=1e-4)
-        y = synth.analyte_peak(self._X, 0., 1.,
+        y = synth.peak_profile(self._X, 0., 1.,
                                {'model': 'emg', 'tau_ratio': 1.2}, 1.)
         assert synth.asymmetry_factor(self._X, y) == pytest.approx(
             a_s, abs=1e-4)
 
     @pytest.mark.parametrize('e', [-0.2, 0., 0.25])
     def test_pearson7_apex_is_at_its_centre(self, e):
-        y = synth.analyte_peak(self._X, 3., 1.,
+        y = synth.peak_profile(self._X, 3., 1.,
                                {'model': 'pearson7', 'm': 3.5, 'e': e}, 2.)
         apex, _, _ = synth._crossings(self._X, y, 0.5)
         assert apex == pytest.approx(3., abs=1e-3)
@@ -730,10 +790,10 @@ class TestPeakShapes:
         shapes = dict(synth.DEFAULT_SHAPES, model=model, tailing_factor=tf)
         d = synth.make_signal(6000, 1, 0.02, np.random.default_rng(2),
                               shapes=shapes)
-        analytes = _analytes(d)
-        assert analytes
+        kept = _peaks(d)
+        assert kept
         lo, hi = tf if tf else (1., 1.)
-        for p in analytes:
+        for p in kept:
             assert p['shape']['model'] == model
             assert lo - 1e-6 <= p['tailing_factor'] <= hi + 1e-6
         assert d['meta']['peak_model'] == model
@@ -759,7 +819,7 @@ class TestNamesAndManifest:
         stem = synth.signal_stem('12a', 'emg', 2, 'snr20', 1874, 3)
         assert stem == 'SYN__12a__emg__type2__snr20__01874__0003'
 
-    def test_peak_label_marks_the_artifact(self):
+    def test_peak_label_marks_the_t0_disturbance(self):
         assert synth.peak_label(0, True) == '0a'
         assert synth.peak_label(7, False) == '7'
 
@@ -770,8 +830,8 @@ class TestNamesAndManifest:
         row = synth.manifest_row(stem, 'snr25', 0, d).split(',')
         assert len(row) == len(synth.MANIFEST_COLUMNS)
         fields = dict(zip(synth.MANIFEST_COLUMNS, row))
-        # the artifact lobes are not analytes
-        assert int(fields['n_analytes']) == len(d['peaks']) - 2
+        # the two lobes of the t0 disturbance are not peaks
+        assert int(fields['n_peaks']) == len(d['peaks']) - 2
         assert fields['plate_model'] == 'True'
         assert int(fields['baseline_type']) == 1
 
@@ -914,7 +974,7 @@ class TestMain:
         for n in names:
             peaks = json.loads(str(np.load(
                 out / 'truth' / f'{n}__truth.npz')['peaks']))
-            left = sum(not p['artifact'] for p in peaks)
+            left = sum(not p['t0_disturbance'] for p in peaks)
             assert n.split('__')[1] == f'{left}a'
         assert all(n.endswith('__00600__0000') for n in names)
         for f in (out / 'truth').glob('*__truth.npz'):

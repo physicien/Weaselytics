@@ -129,6 +129,141 @@ class TestTrueOptimum:
         assert np.isnan(fc) and np.isnan(e)
 
 
+def _floor_curve():
+    """
+    A plateau, a flat shelf, a drop onto a flat floor at
+    log10(fcut) = -1.5, then a rebound. The floor starts at index 745.
+    """
+    fcut = np.geomspace(1e-5, 0.5, 1000, endpoint=False)
+    lf = np.log10(fcut)
+    r2 = np.full(1000, 0.95)
+    r2[lf >= -2.5] = 0.6
+    r2[lf >= -1.5] = 0.05
+    rebound = lf >= -0.8
+    r2[rebound] = 0.05 + 0.8 * (lf[rebound] + 0.8)
+    return fcut, r2
+
+
+class TestFloorCutoff:
+    """The floor cutoff is where production's rebound clip starts."""
+
+    def test_matches_the_rebound_clip_of_production(self):
+        # A plateau, a flat shelf, then a sudden drop onto a flat floor
+        # and a rebound. The shelf runs right up to the floor, so a
+        # production candidate sits on the grid point just below it: a
+        # floor cutoff one point too low would put that candidate past
+        # the floor, one point too high would leave the floor's start out.
+        fcut, r2 = _floor_curve()
+        f_floor = diag.floor_cutoff(fcut, r2)
+        segs = diag.classify_segments(
+            diag.segment_features(fcut, r2, diag.pelt_linear(r2)))
+        cand = diag.trim_candidates(fcut, segs, 1000)
+        k = int(np.searchsorted(fcut, f_floor))
+        assert np.isfinite(f_floor)
+        assert fcut[k] == f_floor
+        assert cand[k - 1]
+        assert not cand[k:].any()
+        # The floor starts at the drop.
+        assert r2[k - 1] == pytest.approx(0.6)
+        assert r2[k] == pytest.approx(0.05)
+
+    def test_no_floor_gives_infinity(self):
+        fcut = np.geomspace(1e-5, 0.5, 200, endpoint=False)
+        r2 = np.full(200, 0.9)
+        assert diag.floor_cutoff(fcut, r2) == np.inf
+
+
+class TestOptimumLocation:
+    """Each class of `optimum_location` from a small fake diag file."""
+
+    @staticmethod
+    def _diag(k_best, k_sel=None, r2=None, **masks):
+        # The curve of `_floor_curve` unless `r2` is given. The error
+        # grid takes every fourth cutoff, so the optimum sits at index
+        # 4 * (k_best // 4); `k_best` None gives no finite error.
+        fcut, r2_floor = _floor_curve()
+        r2 = r2_floor if r2 is None else r2
+        fcuts = fcut[::4]
+        err = np.ones(len(fcuts))
+        if k_best is None:
+            err[:] = np.nan
+        else:
+            err[k_best // 4] = 0.1
+        # n_used puts the fundamental, 1e-4, at grid index 213, below
+        # every index the tests use.
+        d = {'fcut_range': fcut, 'r2': r2, 'fcuts': fcuts, 'err': err,
+             'n_used': 10000,
+             'fcut_selected': np.nan if k_sel is None else fcut[k_sel]}
+        for name in ('surviving', 'instab_removed', 'snr_removed',
+                     'removed', 'dip_mask'):
+            m = np.zeros(1000, dtype=bool)
+            for a, b in masks.get(name, ()):
+                m[a:b] = True
+            d[name] = m
+        return d
+
+    def test_same_and_other_surviving_region(self):
+        d = self._diag(400, 420, surviving=[(380, 440), (500, 560)])
+        assert diag.optimum_location(d)[:2] == ('same_region', False)
+        d = self._diag(400, 520, surviving=[(380, 440), (500, 560)])
+        assert diag.optimum_location(d)[0] == 'other_surviving_region'
+
+    def test_removed_regions(self):
+        for name, cls in (('instab_removed', 'unstable'),
+                          ('snr_removed', 'past_drop')):
+            d = self._diag(400, 520, surviving=[(500, 560)],
+                           **{name: [(380, 440)]})
+            assert diag.optimum_location(d)[0] == cls
+        d = self._diag(400, 520, surviving=[(500, 560)],
+                       removed=[(380, 440)], dip_mask=[(380, 440)])
+        assert diag.optimum_location(d)[0] == 'trimmed_proto_plateau'
+        d = self._diag(400, 520, surviving=[(500, 560)],
+                       removed=[(380, 440)])
+        assert diag.optimum_location(d)[0] == 'trimmed_other'
+
+    def test_not_detected_on_either_side(self):
+        d = self._diag(400, 520, surviving=[(500, 560)])
+        assert diag.optimum_location(d)[0] == 'not_detected_stiffer'
+        d = self._diag(600, 520, surviving=[(500, 560)])
+        assert diag.optimum_location(d)[0] == 'not_detected_more_flexible'
+
+    def test_no_surviving_plateau(self):
+        d = self._diag(400)
+        assert diag.optimum_location(d)[:2] == ('not_detected', True)
+        d = self._diag(400, instab_removed=[(380, 440)])
+        assert diag.optimum_location(d)[:2] == ('unstable', True)
+
+    def test_an_optimum_past_the_floor(self):
+        # The floor starts at index 745: 748 and 900 are past it, 744 is
+        # the last grid point of the error curve below it.
+        for k in (748, 900):
+            d = self._diag(k, 520, surviving=[(500, 560)])
+            assert diag.optimum_location(d)[0] == 'past_collapse_floor'
+        d = self._diag(744, 520, surviving=[(500, 560)])
+        assert diag.optimum_location(d)[0] == 'not_detected_more_flexible'
+
+    def test_no_floor_found(self):
+        # A flat r2 has no collapse floor, so nothing is past it.
+        d = self._diag(900, 520, r2=np.full(1000, 0.9),
+                       surviving=[(500, 560)])
+        assert diag.optimum_location(d)[0] == 'not_detected_more_flexible'
+
+    def test_no_finite_error(self):
+        d = self._diag(None, 520, surviving=[(500, 560)])
+        where, no_selection, fc_best = diag.optimum_location(d)
+        assert (where, no_selection) == ('not_detected', False)
+        assert np.isnan(fc_best)
+
+    def test_the_earlier_class_wins_on_overlap(self):
+        d = self._diag(400, 520, surviving=[(500, 560)],
+                       instab_removed=[(380, 440)],
+                       snr_removed=[(380, 440)], removed=[(380, 440)])
+        assert diag.optimum_location(d)[0] == 'unstable'
+        d = self._diag(400, 520, surviving=[(500, 560)],
+                       snr_removed=[(380, 440)], removed=[(380, 440)])
+        assert diag.optimum_location(d)[0] == 'past_drop'
+
+
 class TestHarnessMatchesProduction:
     """The harness must call the pipeline the way auto_beads does.
 
@@ -234,7 +369,7 @@ class TestErrorCurveReuse:
         fcuts = np.geomspace(1e-5, 0.5, 50, endpoint=False)
         base = diag._err_key(y, x, b, fcuts)
         with patch.object(diag, '_relevant_regions',
-                          lambda s, xx: (None, np.array([1]), len(s))):
+                          lambda s: (None, np.array([1]), len(s))):
             other = diag._err_key(y, x, b, fcuts)
         assert other != base
         assert B is not None
@@ -282,6 +417,61 @@ class TestErrorCurveReuse:
         assert calls == [250]
         with np.load(tmp_path / 's__diag.npz') as d:
             assert str(d['err_key']) == diag._err_key(y, x, b, fr[::4])
+
+    def test_a_signal_with_no_surviving_plateau_is_still_scored(
+            self, tmp_path, monkeypatch):
+        # No cutoff is selected, but the exception carries the masks, so
+        # the diagnostic file is written and the optimum can be located.
+        # The r2 stub is a plain ramp: no flat segment and no dip, so
+        # the re-derivation leaves nothing either.
+        from weaselytics.baseline import NoSurvivingRegionError
+
+        x, y, b = self._case()
+        fr = np.geomspace(1e-5, 0.5, 1000, endpoint=False)
+        none = np.zeros(1000, dtype=bool)
+        pd_stub = {'fcut_range': fr,
+                   'r2_val': np.linspace(0.9, 0.05, 1000),
+                   'sensitivity_val': np.ones(1000), 'n_used': 600,
+                   'cp_surviving': none, 'cp_removed': ~none,
+                   'cp_snr_removed': none, 'cp_instab_removed': none,
+                   'cp_dips': none, 'cp_flat': none}
+
+        def raise_it(*a, **k):
+            raise NoSurvivingRegionError('no surviving plateau', pd_stub)
+
+        class Parsed:
+            def __init__(self, path):
+                self.data = (x, y)
+
+        monkeypatch.setattr(diag, 'ParsedData', Parsed)
+        monkeypatch.setattr(diag, 'auto_beads', raise_it)
+        monkeypatch.setattr(diag, '_fcutoff', raise_it)
+        monkeypatch.setattr(diag, 'error_curve',
+                            lambda xx, s, bb, f: np.linspace(1., .1, len(f)))
+
+        def stats(xx, s, bb, sig, fc):
+            v = float('nan') if fc is None else 0.
+            return {'rms': v, 'peak': v, 'snr_db': v, 'area_pct': v}
+
+        monkeypatch.setattr(diag, '_err_stats', stats)
+        noise = np.random.default_rng(1).normal(0., 0.01, len(y))
+        np.savez(tmp_path / 's__truth.npz', baseline=b,
+                 noise=noise, signal=np.zeros(len(y)))
+        row = diag.diag_one('s', str(tmp_path), str(tmp_path),
+                            str(tmp_path), str(tmp_path), 1, 4)
+        assert row['consistent']
+        for name in ('fcut_selected', 'r2_at_selected', 'e_at_selected',
+                     'excess_noise', 'selected_rms_noise', 'rel_pos'):
+            assert np.isnan(row[name]), name
+        assert np.isfinite(row['fc_best'])
+        assert np.isfinite(row['target_noise'])
+        with np.load(tmp_path / 's__diag.npz') as d:
+            assert np.isnan(d['fcut_selected'])
+            assert not d['surviving'].any()
+            where, no_selection, fc_best = diag.optimum_location(d)
+        assert no_selection
+        assert where in diag.OPTIMUM_CLASSES
+        assert fc_best == pytest.approx(row['fc_best'])
 
 
 class TestStemFields:

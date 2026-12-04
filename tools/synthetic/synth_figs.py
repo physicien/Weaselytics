@@ -19,9 +19,9 @@ Both are rebuilt from ``<stem>__diag.npz`` in the diagnostics directory
 and from the r2 cache, by default ``DATASET/diag`` and
 ``DATASET/r2_cache``, so neither the autocorrelation sweep nor the error
 curve is recomputed. Only the two final BEADS corrections are run per
-signal, which are milliseconds. Signals with no diagnostic file (those
-whose selection raised) have their curve read from the cache and their
-error curve recomputed, which is the expensive path.
+signal, which are milliseconds. Signals with no diagnostic file have
+their curve read from the cache and their error curve recomputed, which
+is the expensive path.
 
 The cache directory is used as given and is expected to be the one
 `synth_diag` filled: on a miss ``_r2_array_cached`` deletes every entry
@@ -107,8 +107,7 @@ def _curve(stem, path, diag_dir, cache_dir, x, s, b_true, regions,
     Autocorrelation curve, sensitivity, grid and true optimum.
 
     Read from the stored diagnostic when there is one; otherwise
-    recomputed, which is the path taken by the signals whose selection
-    raised.
+    recomputed.
     """
     z = _log_transform(s[:scut])
     npz = os.path.join(diag_dir, f'{stem}__diag.npz')
@@ -254,7 +253,7 @@ def one(job):
         x, s = ParsedData(path).data
         b_true = np.load(os.path.join(dataset, 'truth',
                                       f'{stem}__truth.npz'))['baseline']
-        regions, sampling, scut = _relevant_regions(s, x)
+        regions, sampling, scut = _relevant_regions(s)
         fcut_range, r2_val, sens, n_used, fc_best = _curve(
             stem, path, diag_dir, cache_dir, x, s, b_true, regions,
             sampling, scut)

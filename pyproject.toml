@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools >= 64"]
+requires = ["setuptools >= 77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "weaselytics"
-version = "0.2.0"
+version = "0.2.1"
 authors = [
   { name="Emmanuel Bourret", email="emmanuel.bourret@umontreal.ca" },
 ]
@@ -30,7 +30,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-license = {text = "BSD-3-Clause"}
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 
 [project.urls]
 Homepage = "https://github.com/physicien/Weaselytics"

@@ -1,13 +1,24 @@
 #!/bin/bash
+# Fit one molecule's peak in every baseline-corrected chromatogram of a
+# directory, writing <stem>_<MOL>.csv for each.
+#
+# Usage:  tools/loop_extract.sh DIR X0 X1 MOL [PATTERN]
+#   DIR      directory holding the <stem>_bl.txt files
+#   X0, X1   fitting window, in minutes
+#   MOL      molecule name, used in the output file name
+#   PATTERN  glob on the file name, without .txt (default: *)
 
-LAUNCHDIR=$PWD;
-DATADIR=$LAUNCHDIR/baseline_corrected_data_46770061/dead_time
-SOLVDIR=2-Xylene__LPYE__n-Pentane__1-10
-pattern=*
-x0=4.00
-x1=4.50
-os=n-Pentane
+[ $# -ge 4 ] || {
+  echo "usage: $0 DIR X0 X1 MOL [PATTERN]" >&2
+  exit 1
+}
 
-for filename in $DATADIR/$SOLVDIR/$pattern.txt; do
-  python hplc_extract.py $filename -s -nb -x0 $x0 -x1 $x1 -os $os
+DATADIR=$1
+x0=$2
+x1=$3
+os=$4
+pattern=${5:-*}
+
+for filename in $DATADIR/$pattern.txt; do
+  python -m weaselytics $filename -s -nb -x0 $x0 -x1 $x1 -os $os
 done

@@ -3,12 +3,14 @@ Relevant regions of every signal of a set, before and after the merge.
 
 One figure per signal, two panels:
 
-* before the merge, one bar per detected peak, the bracket
-  ``apex +- ceil(0.85 w)`` of `weaselytics.baseline._relevant_regions`,
-  rebuilt with the same calls and constants; the narrowest peak gets no
-  region and its bar is drawn empty;
+* before the merge, one bar per peak left by the host search, the
+  bracket ``apex +- ceil(0.85 w)`` of
+  `weaselytics.baseline._relevant_regions`, rebuilt with the same calls
+  and constants; the narrowest peak gets no region and its bar is drawn
+  empty;
 * after the merge, the regions `_relevant_regions` returns. Merging the
-  rebuilt brackets must give them back exactly, or the script stops.
+  rebuilt brackets and dropping a region that starts at the first sample
+  must give them back exactly, or the script stops.
 
 On a synthetic set the truth file adds:
 
@@ -64,7 +66,7 @@ from weaselytics.utils import (  # noqa: E402
 REAL, FAKE, PLAIN = '#1b9e77', '#d95f02', '#386cb0'
 LEFT_OUT = '#e7298a'
 # Half-width of a region, in FWHM, as `_relevant_regions` sets it.
-_HALF = 0.85
+_HALF = B._FWHM_TO_HALF_PEAK
 FOLDERS = ('hump', 'too_wide', 'missed_peak')
 
 
@@ -107,9 +109,11 @@ def brackets(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     Returns
     -------
     peaks : numpy.ndarray of int
-        Detected apexes.
+        Detected apexes, each host replaced by the peaks standing out of
+        it (see `_host_search`).
     widths : numpy.ndarray
-        Their widths at half prominence, in samples.
+        Their widths at half prominence, or above the running median
+        for a peak standing out of a host, in samples.
     br : numpy.ndarray of int, shape (M, 2)
         One bracket per peak, unclipped.
     keep : numpy.ndarray of bool
@@ -130,9 +134,12 @@ def brackets(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     try:
         noise = noise_level(y, min_run=B._MIN_WIDTH)
         z = l1_trend_filter(y, B._TREND_LAM_NOISE * noise, noise)
-        p, w = peaks_params(z, width=B._MIN_WIDTH, rel_prom_p=0.,
-                            min_prom=B._MIN_PROM_NOISE * noise,
-                            drop_enclosing=True, negative=False)
+        kw = dict(width=B._MIN_WIDTH, rel_prom_p=0.,
+                  min_prom=B._MIN_PROM_NOISE * noise, drop_enclosing=True,
+                  negative=False)
+        p, w = peaks_params(z, **kw)
+        if len(p):
+            p, w = B._host_search(z, np.asarray(p, int), w, kw)
     except ValueError:
         p, w = np.zeros(0, int), np.zeros(0)
     p = np.asarray(p, int)
@@ -141,7 +148,8 @@ def brackets(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     br = np.array([p - buf, p + buf]).T.reshape(-1, 2)
     keep = (w / np.min(w) > 1) if len(w) else np.zeros(0, bool)
     rebuilt = (np.clip(merge_intervals(br[keep]), 0, scut - 1)
-               if keep.any() else np.zeros((0, 2), int))
+               if keep.any() else np.zeros((0, 2), int)).reshape(-1, 2)
+    rebuilt = rebuilt[rebuilt[:, 0] > 0]
     assert np.array_equal(rebuilt, regions), 'regions not rebuilt'
     return p, w, br, keep, regions, int(scut)
 

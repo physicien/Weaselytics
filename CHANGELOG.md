@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+
+* A feature carrying narrower peaks, such as a hump of the baseline, gives its region to the peaks standing out of it, and a region that starts at the first sample is dropped. The end of the swept part follows the peaks kept, so it can come earlier (#31).
+
 ## Version 0.2.1 (2026-12-04)
 
 This is a patch version with a build fix.

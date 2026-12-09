@@ -9,14 +9,17 @@ from weaselytics.baseline import (
     _R2_CHANNEL,
     _beads,
     _custom_beads,
+    _host_search,
     _r2,
     _r2_array,
     _r2_array_cached,
     _r2_cache_key,
     _relevant_regions,
+    _same_peak,
+    _stand_out,
     auto_beads,
 )
-from weaselytics.utils import noise_level, r2_dw
+from weaselytics.utils import noise_level, peaks_params, r2_dw
 
 
 class TestRelevantRegions:
@@ -70,8 +73,8 @@ class TestRelevantRegions:
             assert bool(_relevant_regions(s + bump)[2] > without) is moves
 
     def test_regions_stay_within_the_swept_part(self):
-        # A bump at the start, whose region would begin before the
-        # record, and a wide peak whose region would end after `scut`.
+        # A bump at the start, whose region would begin at the first
+        # sample, and a wide peak whose region would end after `scut`.
         n = 1500
         t = np.arange(n, dtype=float)
         s = 6. * np.exp(-0.5 * ((t - 8.) / 5.) ** 2)
@@ -79,10 +82,39 @@ class TestRelevantRegions:
         s += 7. * np.exp(-0.5 * ((t - 600.) / 3.) ** 2)
         s += 0.02 * np.random.default_rng(1).normal(size=n)
         peak_regions, sampling, scut = _relevant_regions(s)
-        assert peak_regions[0, 0] == 0
+        assert peak_regions[:, 0].min() > 0
         assert peak_regions.max() < scut <= n
         assert np.all(peak_regions[:, 1] > peak_regions[:, 0])
         assert len(sampling) == len(peak_regions)
+
+    def test_a_blank_with_a_start_bump_has_no_region(self):
+        # The bump at the start is the only region left once the t0
+        # peak, the narrowest, is left out. It starts at the first
+        # sample, so it is dropped too (#31).
+        n = 1500
+        t = np.arange(n, dtype=float)
+        s = 4. * np.exp(-0.5 * ((t - 10.) / 6.) ** 2)
+        s += 6. * np.exp(-0.5 * ((t - 550.) / 4.) ** 2)
+        s += 0.02 * np.random.default_rng(2).normal(size=n)
+        peak_regions, sampling, scut = _relevant_regions(s)
+        assert peak_regions is None
+        assert np.array_equal(sampling, [1])
+        assert scut < n
+
+    def test_a_hump_gives_way_to_the_peaks_on_it(self):
+        # A hump of the baseline, taller than the two small peaks on
+        # its flanks, gave one region over the whole hump.
+        n = 3000
+        t = np.arange(n, dtype=float)
+        s = sum(h * np.exp(-0.5 * ((t - c) / w) ** 2)
+                for c, w, h in ((1500., 250., 20.), (1300., 6., 3.),
+                                (1700., 8., 3.), (600., 4., 8.)))
+        s += 0.02 * np.random.default_rng(4).normal(size=n)
+        peak_regions, _, _ = _relevant_regions(s)
+        for apex in (1300, 1700):
+            hit = [(a, b) for a, b in peak_regions if a <= apex <= b]
+            assert len(hit) == 1 and hit[0][1] - hit[0][0] < 50
+        assert np.all(peak_regions[:, 1] - peak_regions[:, 0] < 400)
 
     def test_featureless_signal_degrades_without_error(self):
         for s in (np.zeros(500), np.linspace(0., 1., 500)):
@@ -102,14 +134,16 @@ class TestRelevantRegions:
         assert not np.any((with_dip[:, 0] <= 900) & (with_dip[:, 1] >= 900))
 
     def test_a_wide_region_stops_at_scut(self):
-        # A wide peak whose region reaches past the last peak.
+        # A wide last peak whose region reaches past the end of the
+        # record. A narrow peak on the flank of a wide one would make
+        # it a host instead, see `_host_search`.
         t = np.arange(2500, dtype=float)
-        s = 20. * np.exp(-0.5 * ((t - 1400.) / 200.) ** 2)
-        s += 9. * np.exp(-0.5 * ((t - 1700.) / 4.) ** 2)
+        s = 20. * np.exp(-0.5 * ((t - 2400.) / 100.) ** 2)
         s += 9. * np.exp(-0.5 * ((t - 400.) / 8.) ** 2)
+        s += 9. * np.exp(-0.5 * ((t - 1000.) / 4.) ** 2)
         s += 0.02 * np.random.default_rng(1).normal(size=len(t))
         peak_regions, _, scut = _relevant_regions(s)
-        assert scut < 1800
+        assert scut == len(t)
         assert peak_regions[:, 1].max() == scut - 1
 
     def test_the_rule_is_the_one_documented(self):
@@ -134,6 +168,78 @@ class TestRelevantRegions:
         ref, out = _relevant_regions(s), _relevant_regions(s + offset)
         assert np.array_equal(out[0], ref[0])
         assert out[2] == ref[2]
+
+
+class TestHostSearch:
+    _KW = dict(width=3, rel_prom_p=0., min_prom=0.1, drop_enclosing=True,
+               negative=False)
+
+    def test_a_plain_peak_is_not_a_host(self):
+        t = np.arange(1000, dtype=float)
+        z = 10. * np.exp(-0.5 * ((t - 500.) / 10.) ** 2)
+        p, w = peaks_params(z, **self._KW)
+        out_p, out_w = _host_search(z, p, w, self._KW)
+        assert np.array_equal(out_p, p)
+        assert np.array_equal(out_w, w)
+
+    def test_a_host_is_replaced_by_what_stands_out_of_it(self):
+        t = np.arange(2000, dtype=float)
+        z = 10. * np.exp(-0.5 * ((t - 1000.) / 200.) ** 2)
+        z += 1. * np.exp(-0.5 * ((t - 850.) / 4.) ** 2)
+        p, w = peaks_params(z, **self._KW)
+        host_w = w[p == 1000][0]
+        out_p, out_w = _host_search(z, p, w, self._KW)
+        so_p, so_w = _stand_out(z, 1000, host_w, self._KW)
+        # the small peak is kept once, and the host only by its top,
+        # with the width that top has above the running median
+        assert np.sum(np.abs(out_p - 850) <= 1) == 1
+        assert np.any(np.abs(out_p - 1000) <= 1)
+        assert np.all(out_w < host_w / 2)
+        # the small peak, found by the detection and standing out of the
+        # host, keeps the narrower of its two widths
+        small = np.abs(out_p - 850) <= 1
+        assert so_w[np.abs(so_p - 850) <= 1][0] < w[p == 850][0]
+        assert out_w[small][0] == so_w[np.abs(so_p - 850) <= 1][0]
+
+    def test_only_the_bar_of_the_host_is_searched(self):
+        # bar: 1000 +- ceil(0.85 FWHM) = 599 to 1401
+        t = np.arange(2000, dtype=float)
+        z = 10. * np.exp(-0.5 * ((t - 1000.) / 200.) ** 2)
+        for c in (1350., 1450.):
+            z += np.exp(-0.5 * ((t - c) / 4.) ** 2)
+        p, w = peaks_params(z, **self._KW)
+        so_p, _ = _stand_out(z, 1000, w[p == 1000][0], self._KW)
+        assert np.any(np.abs(so_p - 1350) <= 1)
+        assert not np.any(np.abs(so_p - 1450) <= 1)
+
+    @pytest.mark.parametrize("apex", [5, 300, 595])
+    def test_the_median_is_the_one_of_the_whole_curve(self, apex):
+        # The median is taken on the padded bar only; it must equal the
+        # median of the whole curve there, at the edges of the record too.
+        from scipy.ndimage import median_filter
+
+        z = np.cumsum(np.random.default_rng(7).normal(size=600))
+        width = 40.
+        h = int(np.ceil(0.85 * width))
+        lo, hi = max(apex - h, 0), min(apex + h, 599)
+        win = max(3, int(np.ceil(width / 2)) | 1)
+        r = z[lo:hi + 1] - median_filter(z, size=win, mode='nearest')[lo:hi + 1]
+        kw = dict(self._KW, min_prom=0.5)
+        ref_p, ref_w = peaks_params(r, **kw)
+        so_p, so_w = _stand_out(z, apex, width, kw)
+        assert len(ref_p) > 0
+        assert np.array_equal(so_p, np.asarray(ref_p) + lo)
+        assert np.array_equal(so_w, ref_w)
+
+    @pytest.mark.parametrize("a, wa, b, wb, same", [
+        (442, 9.8, 445, 8.8, True),
+        (328, 3.2, 329, 3.9, True),
+        (267, 3.2, 278, 6.6, False),
+        (264, 98.1, 274, 3.3, False),
+    ])
+    def test_same_peak_within_half_the_narrower_width(self, a, wa, b, wb,
+                                                      same):
+        assert _same_peak(a, wa, b, wb) is same
 
 
 class TestFcutoffSelection:
@@ -711,6 +817,11 @@ class TestRelevantRegionsHasNoDetrend:
     EMG profiles, not the stored Gaussian parameters -- it was worse
     than the raw curve on median error (4.83 vs 4.22), on p90 (84 vs
     45) and on bias (-17.1 vs +4.9), and it biased widths NARROW.
+
+    The host search of #31 (`_stand_out`) takes a running median too,
+    but over half a host's FWHM and only inside the host's bar. Only the
+    peaks standing out of a host get the widths measured above it; every
+    other width is still measured on the smoothed curve itself.
     """
 
     def test_no_median_detrend(self):
@@ -724,6 +835,21 @@ class TestRelevantRegionsHasNoDetrend:
         assert 'median_filter' not in src, (
             'the rolling-median detrend is back; it measures widths '
             'narrower than the truth')
+
+    def test_the_host_median_stays_inside_the_bar(self):
+        n = 3000
+        t = np.arange(n, dtype=float)
+        s = sum(h * np.exp(-0.5 * ((t - c) / w) ** 2)
+                for c, w, h in ((1500., 250., 20.), (1300., 6., 3.),
+                                (1700., 8., 3.), (600., 4., 8.)))
+        s += 0.02 * np.random.default_rng(4).normal(size=n)
+        with mock.patch.object(baseline_module, 'median_filter',
+                               wraps=baseline_module.median_filter) as m:
+            _relevant_regions(s)
+        assert m.call_count > 0
+        assert all(len(c.args[0]) < n for c in m.call_args_list), (
+            'a running median spans the whole curve: that is the '
+            'detrend removed on 2026-08-17')
 
     def test_structure_carrying_taller_peaks_is_discarded(self):
         import inspect

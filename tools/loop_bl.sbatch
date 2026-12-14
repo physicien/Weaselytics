@@ -12,10 +12,11 @@
 #SBATCH --time=00-03:00               # time (DD-HH:MM)
 #SBATCH --output=%x_%j.log            # output .log file
 
-# Submit from the repository root (the directory containing `data`):
-#     sbatch -J PROD_<date> tools/loop_bl.sbatch
-#     sbatch -J <dataset> --export=ALL,MODE=synth,\
-# DATASET=$PWD/../<dataset> tools/loop_bl.sbatch
+# Submit from the repository root (the directory containing `data`).
+# The job name carries the date of the run, never that of the dataset:
+#     sbatch -J PROD_<run date> tools/loop_bl.sbatch
+#     sbatch -J SYNTH_<kind>_<run date> --export=ALL,MODE=synth,\
+# DATASET=$PWD/synth_dataset/<dataset> tools/loop_bl.sbatch
 
 #######################################
 # Job variables and settings:

@@ -1,15 +1,13 @@
 """
-Relevant regions of every signal of a set, before and after the merge.
+Peaks and relevant regions of every signal of a set.
 
 One figure per signal, two panels:
 
-* before the merge, one bar per peak left by the host search, the
-  bracket ``apex +- ceil(0.85 w)`` of
-  `weaselytics.baseline._relevant_regions`, rebuilt with the same calls
-  and constants; the narrowest peak gets no region and its bar is drawn
-  empty;
-* after the merge, the regions `_relevant_regions` returns. Merging the
-  rebuilt brackets and dropping a region that starts at the first sample
+* the peaks, one bar per peak of `weaselytics.regions.locate_peaks`, the
+  bracket ``apex +- ceil(0.85 w)``; the narrowest peak gets no region and
+  its bar is drawn empty;
+* the regions `weaselytics.baseline._relevant_regions` returns, with
+  their decimation. Giving each sample to the narrowest bar that holds it
   must give them back exactly, or the script stops.
 
 On a synthetic set the truth file adds:
@@ -56,12 +54,8 @@ from matplotlib.patches import Patch, Rectangle  # noqa: E402
 
 import weaselytics.baseline as B  # noqa: E402
 from weaselytics.parsers import ParsedData  # noqa: E402
-from weaselytics.utils import (  # noqa: E402
-    l1_trend_filter,
-    merge_intervals,
-    noise_level,
-    peaks_params,
-)
+from weaselytics.regions import locate_peaks  # noqa: E402
+from weaselytics.utils import merge_intervals  # noqa: E402
 
 REAL, FAKE, PLAIN = '#1b9e77', '#d95f02', '#386cb0'
 LEFT_OUT = '#e7298a'
@@ -97,9 +91,10 @@ def true_peaks(peaks: list[dict]) -> list[tuple[float, float]]:
 
 
 def brackets(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
-                                     np.ndarray, np.ndarray, int]:
+                                     np.ndarray, np.ndarray, np.ndarray,
+                                     int]:
     """
-    The pieces `_relevant_regions` merges, rebuilt step by step.
+    The bars `_relevant_regions` splits, and the regions it returns.
 
     Parameters
     ----------
@@ -109,49 +104,50 @@ def brackets(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     Returns
     -------
     peaks : numpy.ndarray of int
-        Detected apexes, each host replaced by the peaks standing out of
-        it (see `_host_search`).
+        Detected apexes.
     widths : numpy.ndarray
-        Their widths at half prominence, or above the running median
-        for a peak standing out of a host, in samples.
+        Their FWHM, in samples.
     br : numpy.ndarray of int, shape (M, 2)
         One bracket per peak, unclipped.
     keep : numpy.ndarray of bool
         False for the narrowest peak, which gets no region.
     regions : numpy.ndarray of int, shape (R, 2)
         The regions `_relevant_regions` returns (empty for None).
+    sampling : numpy.ndarray of int, shape (R,)
+        Their decimation (empty without regions).
     scut : int
         Its signal cutoff.
 
     Raises
     ------
     AssertionError
-        If merging the kept brackets does not give back `regions`.
+        If splitting the brackets does not give back the regions.
 
     """
-    regions, _, scut = B._relevant_regions(y)
-    regions = np.zeros((0, 2), int) if regions is None else regions
-    try:
-        noise = noise_level(y, min_run=B._MIN_WIDTH)
-        z = l1_trend_filter(y, B._TREND_LAM_NOISE * noise, noise)
-        kw = dict(width=B._MIN_WIDTH, rel_prom_p=0.,
-                  min_prom=B._MIN_PROM_NOISE * noise, drop_enclosing=True,
-                  negative=False)
-        p, w = peaks_params(z, **kw)
-        if len(p):
-            p, w = B._host_search(z, np.asarray(p, int), w, kw)
-    except ValueError:
-        p, w = np.zeros(0, int), np.zeros(0)
-    p = np.asarray(p, int)
-    w = np.asarray(w, float)
+    regions, sampling, scut = B._relevant_regions(y)
+    if regions is None:
+        regions, sampling = np.zeros((0, 2), int), np.zeros(0, int)
+    p, w, _ = locate_peaks(y)
     buf = np.ceil(_HALF * w).astype(int)
     br = np.array([p - buf, p + buf]).T.reshape(-1, 2)
-    keep = (w / np.min(w) > 1) if len(w) else np.zeros(0, bool)
-    rebuilt = (np.clip(merge_intervals(br[keep]), 0, scut - 1)
-               if keep.any() else np.zeros((0, 2), int)).reshape(-1, 2)
-    rebuilt = rebuilt[rebuilt[:, 0] > 0]
-    assert np.array_equal(rebuilt, regions), 'regions not rebuilt'
-    return p, w, br, keep, regions, int(scut)
+    keep = (w > np.min(w)) if len(w) else np.zeros(0, bool)
+    rebuilt, steps = [], []
+    if len(p):
+        # Each sample goes to the narrowest bar that holds it, among the
+        # bars that start after the first sample.
+        i = np.arange(scut - 1)[:, None]
+        held = (br[:, 0] > 0) & (i >= br[:, 0]) & (i < br[:, 1])
+        cost = np.where(held, w, np.inf)
+        of = np.where(held.any(axis=1), cost.argmin(axis=1), -1)
+        cuts = np.r_[0, np.flatnonzero(np.diff(of)) + 1, len(of)]
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            if a < b and of[a] >= 0 and keep[of[a]]:
+                rebuilt.append((a, b))
+                steps.append(np.ceil(buf[of[a]] / np.min(w)))
+    assert np.array_equal(np.array(rebuilt, int).reshape(-1, 2), regions), \
+        'regions not rebuilt'
+    assert np.array_equal(steps, sampling), 'decimation not rebuilt'
+    return p, w, br, keep, regions, sampling, int(scut)
 
 
 def theory_mask(tp: list[tuple[float, float]], n: int
@@ -262,7 +258,7 @@ def draw(path: str, title: str, x: np.ndarray, y: np.ndarray,
     """
     y = np.asarray(y, float)
     n = len(y)
-    p, w, br, keep, regions, scut = brackets(y)
+    p, w, br, keep, regions, sampling, scut = brackets(y)
     cb = np.clip(br, 0, n - 1)
     synth = tp is not None
     if synth:
@@ -309,11 +305,14 @@ def draw(path: str, title: str, x: np.ndarray, y: np.ndarray,
         ax0.plot([x[p[i]]] * 2, [y[p[i]], yy], color='0.5', lw=0.8,
                  ls=':')
     ax0.set_ylim(lo - 0.12 * span, hi + (n_t + n_b + 1.5) * step)
-    ax0.set_title(f'BEFORE THE MERGE: {len(br)} detected '
+    ax0.set_title(f'{len(br)} detected '
                   f'peak{"s" if len(br) != 1 else ""}', fontsize=13,
                   loc='left')
-    for a, b in regions:
-        ax1.axvspan(xi(a), xi(b), color=PLAIN, alpha=0.3, zorder=1, lw=0)
+    for (a, b), k in zip(regions, sampling):
+        ax1.axvspan(xi(a), xi(b), facecolor=PLAIN, alpha=0.3, zorder=1,
+                    edgecolor='white', lw=1.5)
+        ax1.text((xi(a) + xi(b)) / 2, hi + 0.04 * span, str(k),
+                 ha='center', fontsize=9, clip_on=True)
     for a, b in cb[~keep]:
         ax1.axvspan(xi(a), xi(b), color=LEFT_OUT, alpha=0.3, zorder=1,
                     lw=0)
@@ -322,8 +321,9 @@ def draw(path: str, title: str, x: np.ndarray, y: np.ndarray,
             ax1.plot([xi(a), xi(b)], [lo - 0.10 * span] * 2, color='k',
                      lw=2, solid_capstyle='butt')
     ax1.set_ylim(lo - 0.14 * span, hi + 0.1 * span)
-    ax1.set_title(f'AFTER THE MERGE: {len(regions)} '
-                  f'region{"s" if len(regions) != 1 else ""}',
+    ax1.set_title(f'{len(regions)} '
+                  f'region{"s" if len(regions) != 1 else ""}, with the '
+                  'decimation on top',
                   fontsize=13, loc='left')
     ax1.set_xlabel('time', fontsize=12)
     empty = Patch(facecolor='white', edgecolor='0.3' if synth else PLAIN,
@@ -335,13 +335,13 @@ def draw(path: str, title: str, x: np.ndarray, y: np.ndarray,
              Line2D([], [], marker='^', color='k', ls=''),
              Line2D([], [], color='0.2', ls=':')]
         lab = ['theoretical region', 'bar inside it', 'bar outside it',
-               'empty bar: narrowest, no region', 'merged region',
+               'empty bar: narrowest, no region', 'region',
                'narrowest, left out', 'true peak', 'scut']
     else:
         h = [Patch(color=PLAIN), empty, Patch(color=PLAIN, alpha=0.4),
              Patch(color=LEFT_OUT, alpha=0.4),
              Line2D([], [], color='0.2', ls=':')]
-        lab = ['bar', 'empty bar: narrowest, no region', 'merged region',
+        lab = ['bar', 'empty bar: narrowest, no region', 'region',
                'narrowest, left out', 'scut']
     fig.legend(h, lab, fontsize=11, loc='lower center', ncol=len(h),
                frameon=False)

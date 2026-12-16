@@ -25,12 +25,6 @@ References
 .. [4] Bauer, F. and Kindermann, S. The quasi-optimality criterion for
    classical inverse problems. Inverse Probl. 24(3), 035002 (2008).
    doi:10.1088/0266-5611/24/3/035002
-.. [5] MacDougall, D. et al. Guidelines for data acquisition and data
-   quality evaluation in environmental chemistry. Anal. Chem. 52(14),
-   2242-2249 (1980). doi:10.1021/ac50064a004
-.. [6] Kaiser, H. Report for analytical chemists. II. Quantitation in
-   elemental analysis. Anal. Chem. 42(4), 26A-59A (1970).
-   doi:10.1021/ac60286a027
 """
 import hashlib
 import logging
@@ -41,9 +35,9 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 from pybaselines import Baseline
-from scipy.ndimage import median_filter
 
 from weaselytics.plot import plot_chromatogram, r2_plots
+from weaselytics.regions import locate_peaks
 from weaselytics.segmentation import (
     classify_segments,
     detect_dips,
@@ -57,10 +51,6 @@ from weaselytics.segmentation import (
 from weaselytics.utils import (
     _durbin_watson,
     end_window,
-    l1_trend_filter,
-    merge_intervals,
-    noise_level,
-    peaks_params,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,28 +69,10 @@ _R2_CHANNEL = "y-baseline-dw"
 _SENSITIVITY_VERSION = "sens-1"
 
 
-# Prominence a peak needs, in units of the noise. Kaiser [6] and
-# MacDougall et al. [5] set the limit of detection at 3, with a 7% risk
-# of a false positive and of a false negative according to [5].
-# Chosen: 6.
-_MIN_PROM_NOISE = 6.
-
-# Smallest width of a peak, in samples. Chosen.
-_MIN_WIDTH = 3
-
-# Strength of the l1 trend filter the peaks are detected on, in units of
-# the noise. Chosen.
-_TREND_LAM_NOISE = 6.
-
 # Half-width of a peak's bar, in FWHM. For a Gaussian, FWHM ≈ 2.355σ,
 # and ±2σ around the apex holds about 95% of the area: 4σ in all,
 # 4 / 2.355 ≈ 1.7 FWHM, so 0.85 FWHM on each side.
 _FWHM_TO_HALF_PEAK = 0.85
-
-# Window of the running median of the host search, in FWHM of the host.
-# Chosen: 1/4 and 1 FWHM give about the same area of regions off the
-# true peaks on the synthetic benchmark (#31).
-_STAND_OUT_WINDOW = 0.5
 
 
 class NoSurvivingRegionError(ValueError):
@@ -126,165 +98,62 @@ class NoSurvivingRegionError(ValueError):
         self.plot_data = plot_data
 
 
-def _same_peak(apex_a: int, width_a: float,
-               apex_b: int, width_b: float) -> bool:
+def _split_regions(peaks: np.ndarray, widths: np.ndarray, scut: int
+                   ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Tell whether two tops are the same peak.
+    Give each peak but the narrowest its own region and decimation.
 
-    Two tops are the same peak when they lie closer than half the FWHM
-    of the narrower one, so each sits on the upper half of the other.
+    The region of a peak reaches `_FWHM_TO_HALF_PEAK` of its FWHM on
+    each side of its top. Where regions overlap, the narrower peak keeps
+    the samples, so the regions of neighbours touch. The narrowest peak
+    gets no region.
 
     Parameters
     ----------
-    apex_a, apex_b : int
-        Indices of the two tops.
-    width_a, width_b : float
+    peaks : numpy.ndarray of int, shape (K,)
+        Index of each peak.
+    widths : numpy.ndarray of float, shape (K,)
         Their FWHM, in samples.
+    scut : int
+        End of the useful part of the signal, exclusive.
 
     Returns
     -------
-    bool
-        True if the two tops are the same peak.
+    regions : numpy.ndarray of int, shape (M, 2)
+        Start and stop of each region, sorted, within
+        ``[1, scut - 1]``.
+    sampling : numpy.ndarray of int, shape (M,)
+        Decimation of each region: half the full region of its peak, in
+        units of the narrowest FWHM, rounded up.
 
     Notes
     -----
-    Used by `_host_search`, where the same peak is seen twice: once by
-    the detection and once standing out of a host, or as the top of the
-    host itself. Subtracting the running median moves a top by a sample
-    or so, and more on a flat top.
+    A peak whose region would reach the first sample gets none: this
+    drops the bump some detectors give there, or a hump of the baseline,
+    but a real peak there loses its region too (#31).
 
-    Fails on two peaks closer than half the narrower FWHM, which are
-    taken as one, and on a narrow peak sitting on the top of a wide
-    feature, which is taken as that feature's own top.
+    A wide peak with a narrower one inside its region is cut in two
+    regions, both with its own decimation.
 
-    """
-    return abs(apex_a - apex_b) < min(width_a, width_b) / 2
-
-
-def _stand_out(z: np.ndarray, apex: int, width: float,
-               peak_kw: dict) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Find the peaks standing out of a feature's running median.
-
-    Within the feature's bar, ``apex +- ceil(_FWHM_TO_HALF_PEAK FWHM)``
-    as for a region, the curve minus its running median over
-    `_STAND_OUT_WINDOW` of the feature's FWHM keeps only what is narrow
-    on the feature. The peak test of the detection runs on it.
-
-    Parameters
-    ----------
-    z : numpy.ndarray, shape (N,)
-        The trend-filtered curve the feature was found on.
-    apex : int
-        Index of the feature's apex.
-    width : float
-        FWHM of the feature, in samples.
-    peak_kw : dict
-        Keywords of `peaks_params`, the ones of the detection.
-
-    Returns
-    -------
-    apexes : numpy.ndarray of int
-        Index in `z` of each peak standing out, sorted.
-    widths : numpy.ndarray of float
-        Their FWHM above the running median, in samples.
-
-    Notes
-    -----
-    The running median window is the smallest odd number of samples at
-    least `_STAND_OUT_WINDOW` of the FWHM, and at least 3. The median is
-    taken on the bar padded by half a window, so it equals the median of
-    the whole curve within the bar.
-
-    The widths are measured above the running median, so they are
-    narrower than the full width of a peak sitting on a slope.
-
-    Fails where a peak is about as wide as the window: the median then
-    follows part of it, and its top stands out with a width well below
-    its FWHM. Overlapping peaks of similar width, carried by a wider
-    feature, each stand out by their core only.
+    Fails where a whole group of overlapping peaks stands on a baseline
+    that bends under it. Each region is stiff enough for its own peak
+    only. With a high cutoff, the baseline then climbs into the group
+    more than it would under a single region.
 
     """
-    n = len(z)
-    half_bar = int(np.ceil(_FWHM_TO_HALF_PEAK * width))
-    lo, hi = max(apex - half_bar, 0), min(apex + half_bar, n - 1)
-    if hi - lo < 3:
-        return np.array([], int), np.array([], float)
-    window = max(3, int(np.ceil(width * _STAND_OUT_WINDOW)) | 1)
-    pad = window // 2
-    a, b = max(lo - pad, 0), min(hi + pad, n - 1)
-    median = median_filter(z[a:b + 1], size=window, mode='nearest')
-    residual = z[lo:hi + 1] - median[lo - a:hi - a + 1]
-    apexes, widths = peaks_params(residual, **peak_kw)
-    return np.asarray(apexes, int) + lo, np.asarray(widths, float)
-
-
-def _host_search(z: np.ndarray, peaks: np.ndarray, widths: np.ndarray,
-                 peak_kw: dict) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Replace each host by the peaks standing out of it.
-
-    A host is a feature out of which a peak other than its own top
-    stands out, see `_stand_out`: a hump of the baseline, or a wide
-    feature, carrying narrower peaks. Everything standing out of a host
-    is kept as a peak, its top included, with the width it has above
-    the running median. A feature out of which nothing else stands out
-    is kept as it is.
-
-    Parameters
-    ----------
-    z : numpy.ndarray, shape (N,)
-        The trend-filtered curve the features were found on.
-    peaks : numpy.ndarray of int, shape (M,)
-        Apexes of the features, sorted.
-    widths : numpy.ndarray of float, shape (M,)
-        Their FWHM, in samples.
-    peak_kw : dict
-        Keywords of `peaks_params`, the ones of the detection.
-
-    Returns
-    -------
-    peaks : numpy.ndarray of int
-        Apexes of the peaks kept, sorted.
-    widths : numpy.ndarray of float
-        Their FWHM, in samples.
-
-    Notes
-    -----
-    A peak found twice, see `_same_peak`, is kept once. When one of the
-    two stands out of a host, the narrower width is kept, since what
-    stands out of a host is the peak.
-
-    Fails on a hump with nothing on top, which keeps its region; on a
-    hump whose top is found but whose peaks are missed by the detection,
-    which is not a host; and on a narrow peak sitting on the top of a
-    hump, see `_same_peak`. A wide analyte peak with a narrower
-    neighbour inside its bar is a host too, and its region can shrink
-    off its own apex. The widths measured above the running median can
-    make regions too thin, on breakthrough features and on overlapping
-    peaks carried by a wider feature. On the synthetic benchmark of #31,
-    34 of 4579 true peaks get a thinner region and 6 lose theirs.
-
-    """
-    kept_p: list[int] = []
-    kept_w: list[float] = []
-    for apex, width in zip(peaks.tolist(), widths.tolist()):
-        out_p, out_w = _stand_out(z, apex, width, peak_kw)
-        host = any(not _same_peak(q, v, apex, width)
-                   for q, v in zip(out_p.tolist(), out_w.tolist()))
-        found = (zip(out_p.tolist(), out_w.tolist()) if host
-                 else [(apex, width)])
-        for q, v in found:
-            same = [j for j, o in enumerate(kept_p)
-                    if _same_peak(q, v, o, kept_w[j])]
-            if not same:
-                kept_p.append(q)
-                kept_w.append(v)
-            elif host:
-                kept_w[same[0]] = min(kept_w[same[0]], v)
-    order = np.argsort(kept_p, kind='stable')
-    return (np.asarray(kept_p, int)[order],
-            np.asarray(kept_w, float)[order])
+    half = np.ceil(_FWHM_TO_HALF_PEAK * widths).astype(int)
+    narrowest = np.min(widths)
+    owner = np.full(scut, -1)
+    # Widest first, so that a narrower peak takes the samples over.
+    for k in np.argsort(-widths, kind='stable'):
+        if peaks[k] - half[k] > 0:
+            owner[peaks[k] - half[k]:min(peaks[k] + half[k], scut - 1)] = k
+    edges = np.flatnonzero(np.diff(owner)) + 1
+    starts, stops = np.r_[0, edges], np.r_[edges, scut]
+    of = owner[starts]
+    keep = (of >= 0) & (widths[of] > narrowest)
+    regions = np.array([starts[keep], stops[keep]]).T
+    return regions, np.ceil(half[of[keep]] / narrowest).astype(int)
 
 
 def _relevant_regions(
@@ -293,16 +162,14 @@ def _relevant_regions(
     """
     Locate the peaks and the useful extent of the signal.
 
-    Finds the peaks in a smoothed copy of the signal, replaces each
-    feature carrying narrower peaks by those peaks (see `_host_search`),
-    brackets every peak but the narrowest with a window reaching
-    `_FWHM_TO_HALF_PEAK` (0.85) of that peak's FWHM on each side of its
-    apex, and merges brackets that overlap. The 0.85 is half of the
-    width that holds about 95% of a Gaussian peak, 1.70 FWHM. A region
-    that starts at the first sample is dropped. The regions and their
-    decimation factors control the per-region stiffness of
-    ``_custom_beads``; `scut` truncates the signal past the last peak so
-    the autocorrelation is not diluted by an empty tail.
+    Finds the peaks of the raw signal and their widths (see
+    ``weaselytics.regions.locate_peaks``), and gives every peak but the
+    narrowest a region reaching `_FWHM_TO_HALF_PEAK` (0.85) of its FWHM
+    on each side of its top (see `_split_regions`). The 0.85 is half of
+    the width that holds about 95% of a Gaussian peak, 1.70 FWHM. The
+    regions and their decimation factors control the per-region
+    stiffness of ``_custom_beads``; `scut` truncates the signal past the
+    last peak so the autocorrelation is not diluted by an empty tail.
 
     Parameters
     ----------
@@ -313,9 +180,9 @@ def _relevant_regions(
     -------
     peak_regions : array-like, shape (M,2), or None
         Start and stop indices of each region holding a peak, as
-        ``data[start:stop]``, within ``[1, scut - 1]``. `None` when
-        there is no peak, only one, or when every region starts at the
-        first sample.
+        ``data[start:stop]``, within ``[1, scut - 1]``. Regions can
+        touch, and never overlap. `None` when there is no peak, only
+        one, or when every region reaches the first sample.
     sampling : array-like of shape (M,)
         Decimation factor for each region: one point in every
         `sampling` is kept when the baseline is fitted, which stiffens
@@ -324,8 +191,9 @@ def _relevant_regions(
         ``_beads``.
     scut : int
         Exclusive bound of the useful extent: the sweep runs on
-        ``s[:scut]``. Equals ``len(s)`` when the last peak leaves no
-        room after it.
+        ``s[:scut]``, two FWHM past the last peak, or the end of the
+        injection dip if it is later. Equals ``len(s)`` when the last
+        peak leaves no room after it.
 
     Raises
     ------
@@ -334,84 +202,25 @@ def _relevant_regions(
 
     Notes
     -----
-    A peak has to stand out by `_MIN_PROM_NOISE` times the noise. A
-    negative peak gives no region.
+    Every decimation is measured against the narrowest peak, so a false
+    peak narrower than the real ones stiffens every region.
 
-    The smoothed copy is the l1 trend filter of the signal, whose
-    strength is `_TREND_LAM_NOISE` times the noise. See
-    `l1_trend_filter`.
-
-    Fails where the noise is slower than the windows of `noise_level`:
-    the noise estimate is then too small, and a bump of slow noise is
-    admitted as a peak. Since `scut` follows the last admitted feature,
-    such a bump near the tail extends the swept region. A signal whose
-    noise is zero is not smoothed, and any bump at least `_MIN_WIDTH`
-    samples wide is a peak.
-
-    A hump of the baseline carrying peaks loses its region to the peaks
-    on it, see `_host_search`, but a hump with nothing on top keeps its
-    region. The bump some detectors give at the start of a record loses
-    its region with the rule on the first sample, and so does a real
-    peak whose region reaches the first sample. See GitHub issue #31.
-
-    Widths are measured at half prominence, the default of scipy, or
-    above the running median for a peak standing out of a host. They
-    set the 0.85 buffer, the decimation and `scut`. A peak standing out
-    of a host is narrower than the feature it replaces, so `scut` can
-    come earlier, inside the tail of the last peak.
+    Fails where ``locate_peaks`` does. A hump of the baseline taken for
+    a peak gets a region, and the baseline cannot follow it there. Since
+    `scut` follows the last peak, a missed last peak is cut off the
+    swept part, and a bump near the tail extends it.
 
     """
-    noise = noise_level(s, min_run=_MIN_WIDTH)
-    z = l1_trend_filter(s, _TREND_LAM_NOISE * noise, noise)
-    # A feature carrying taller peaks is structure, not a peak: the
-    # peaks on it are what define the region.
-    peak_kw = dict(width=_MIN_WIDTH, rel_prom_p=0.,
-                   min_prom=_MIN_PROM_NOISE * noise, drop_enclosing=True,
-                   negative=False)
-    rel_peaks, rel_widths = peaks_params(z, **peak_kw)
-
-    # No peak at all: fall back to the documented degraded mode (no
-    # peak regions, uniform sampling and no truncation) instead of
-    # crashing on the empty array below.
-    if len(rel_peaks) == 0:
+    peaks, widths, dip_end = locate_peaks(s)
+    # No peak at all: no region, uniform sampling and no truncation.
+    if len(peaks) == 0:
         return None, np.array([1]), len(s)
-    # A feature carrying narrower peaks is a host: the peaks standing
-    # out of it define the regions.
-    rel_peaks, rel_widths = _host_search(z, rel_peaks, rel_widths, peak_kw)
-    ratio_w = rel_widths/np.min(rel_widths)
-
-    # Peak full width: assuming that `rel_widths` is the FWHM and that
-    # the peak is Gaussian, `buffer` is half of the full peak width.
-    buffer = np.ceil(_FWHM_TO_HALF_PEAK * rel_widths).astype(int)
-    left_lim = rel_peaks - buffer
-    right_lim = rel_peaks + buffer
-    full_widths = np.array([left_lim,right_lim]).T
-
-    # Signal cutoff
-    arg_last_peak = rel_peaks.argmax()
-    pos_last_peak = rel_peaks[arg_last_peak]
-    buffer_last_peak = int(np.ceil(2*rel_widths)[arg_last_peak])
-    scut = min(len(s), pos_last_peak + buffer_last_peak)
-
-    # Peak regions and sampling
-    large_peaks = full_widths[ratio_w > 1]      # Ignore the narrowest peak
-    peak_regions = np.asarray(merge_intervals(large_peaks)).reshape(-1, 2)
-    # A region has to lie within the part of the signal that the sweep
-    # fits, and its values must be less than `scut`.
-    peak_regions = np.clip(peak_regions, 0, scut - 1)
-    # Drop a region that starts at the first sample: most often the bump
-    # some detectors give there, or a hump of the baseline, but a real
-    # peak there is dropped too (#31).
-    peak_regions = peak_regions[peak_regions[:, 0] > 0]
+    # Cut inside the injection dip, the signal would end on its slope.
+    scut = min(len(s), max(int(peaks[-1] + np.ceil(2. * widths[-1])),
+                           dip_end + 1))
+    peak_regions, sampling = _split_regions(peaks, widths, scut)
     if len(peak_regions) == 0:
         return None, np.array([1]), scut
-    # The region width covers 2×buffer per peak (= 2 × 0.85 × FWHM),
-    # so dividing by 2 converts it to buffer units. Combined with the
-    # division by rel_widths (FWHM), an isolated peak yields sampling≈1
-    # (keep all points). Without the /2, sampling would be ≈2, making
-    # the baseline unnecessarily stiff for isolated peaks.
-    sampling = np.ceil((peak_regions[:,1]-peak_regions[:,0])/2
-                       /np.min(rel_widths)).astype(int)
     return peak_regions, sampling, scut
 
 def _log_transform(s: np.ndarray, epsilon: float = 1) -> np.ndarray:

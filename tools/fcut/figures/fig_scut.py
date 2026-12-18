@@ -1,17 +1,16 @@
 """
-Figure 2 for segmentation.md: truncating the record past the last peak
-changes the autocorrelation curve, because the flat tail dilutes the
+Figure 2 for segmentation.md: truncating the signal past the last peak
+changes the autocorrelation curve, because the tail dilutes the
 statistic.
 
-One run per row: (a) a single sharp peak early in a long record, (b) a
-multi-peak run. Left, the raw trace with the cut marked, no baseline
-fitted, the shaded part being what is discarded. Right, the curve
-computed on the truncated record against the curve computed on the whole
-of it.
+One synthetic signal per row: (a) the t0 disturbance alone, early in a
+long signal, (b) several peaks followed by a long tail. Left, the raw
+signal with the cut marked, no baseline fitted, the shaded part being
+what is discarded. Right, the curve computed on the truncated signal
+against the curve computed on the whole of it.
 """
 
 import argparse
-import glob
 import os
 
 import matplotlib
@@ -31,7 +30,8 @@ from weaselytics.parsers import ParsedData  # noqa: E402
 from weaselytics.utils import r2_dw  # noqa: E402
 
 OUT = os.path.dirname(os.path.abspath(__file__))
-STEMS = ['2-Xylene__LPYE__CS2__15', '2-Xylene__LPYE__90-96-100__2']
+STEMS = ['SYN__0a__gaussian__type1__snr20__01245__0054',
+         'SYN__4a__gaussian__type2__snr25__01661__0074']
 TAGS = ['(a)', '(b)']
 N_GRID = 220
 KEEP, DROP = '#1f4e79', '#b3402f'
@@ -59,7 +59,7 @@ def main(data):
     fig, axes = plt.subplots(2, 2, figsize=(12.4, 6.6),
                              gridspec_kw={'width_ratios': [1, 1.25]})
     for row, (stem, tag) in enumerate(zip(STEMS, TAGS)):
-        src = glob.glob(os.path.join(data, '*', f'{stem}.txt'))[0]
+        src = os.path.join(data, 'signals', f'{stem}.txt')
         d = ParsedData(src).data
         x, y = np.asarray(d[0], float), np.asarray(d[1], float)
         regions, sampling, scut = _relevant_regions(y)
@@ -75,25 +75,27 @@ def main(data):
         ax.axvspan(x[scut], x[-1], color=DROP, alpha=.10, lw=0)
         ax.axvline(x[scut], color=KEEP, lw=1.5)
         ax.axvline(x[-1], color=DROP, lw=1.5, ls='--')
-        top, span = float(np.nanmax(y)), x[-1] - x[0]
-        ax.annotate('scut', xy=(x[scut], top * .52),
-                    xytext=(x[scut] + .07 * span, top * .80), fontsize=8.5,
-                    color=KEEP, ha='left',
+        # Labels in the top of each panel, in axes fraction, so that they
+        # stay clear of the signal whatever its shape.
+        span = x[-1] - x[0]
+        ax.annotate('scut', xy=(x[scut], .72),
+                    xytext=(x[scut] + .07 * span, .88), fontsize=8.5,
+                    color=KEEP, ha='left', xycoords=('data', 'axes fraction'),
                     arrowprops=dict(arrowstyle='->', color=KEEP, lw=1.0,
                                     shrinkA=0, shrinkB=2))
-        ax.annotate('whole record', xy=(x[-1], top * .22),
-                    xytext=(x[-1] - .06 * span, top * .48), fontsize=8.5,
-                    color=DROP, ha='right',
+        ax.annotate('whole signal', xy=(x[-1], .72),
+                    xytext=(x[-1] - .06 * span, .88), fontsize=8.5,
+                    color=DROP, ha='right', xycoords=('data', 'axes fraction'),
                     arrowprops=dict(arrowstyle='->', color=DROP, lw=1.0,
                                     shrinkA=0, shrinkB=2))
         ax.set_xlim(x[0], x[-1])
-        ax.set_xlabel('time (min)', fontsize=8.5)
-        ax.set_ylabel('signal (mV)', fontsize=8.5)
+        ax.set_xlabel('sample', fontsize=8.5)
+        ax.set_ylabel('signal', fontsize=8.5)
         ax.tick_params(labelsize=8)
         ax.grid(alpha=.2)
         ax.set_title(f'{stem}\n'
                      f'scut = {scut} of {len(y)} points, '
-                     f'discarding {pct:.0f}% of the record',
+                     f'discarding {pct:.0f}% of the signal',
                      fontsize=8.5, loc='left', pad=5)
         ax.text(-0.24, 1.16, tag, transform=ax.transAxes, fontsize=13,
                 fontweight='bold', va='top', ha='left')
@@ -102,7 +104,7 @@ def main(data):
         ax.plot(f_c, r_c, lw=1.7, color=KEEP,
                 label=f'truncated at scut, {scut} points')
         ax.plot(f_a, r_a, lw=1.5, ls='--', color=DROP,
-                label=f'whole record, {len(y)} points')
+                label=f'whole signal, {len(y)} points')
         ax.set_xscale('log')
         ax.set_xlim(f_c[0], f_c[-1])
         ax.set_ylim(-0.05, 1.08)
@@ -122,6 +124,6 @@ def main(data):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data', required=True,
-                        help='raw data directory, holding '
-                             '<Molecule>/<stem>.txt')
+                        help='synthetic dataset, holding '
+                             'signals/<stem>.txt')
     main(parser.parse_args().data)

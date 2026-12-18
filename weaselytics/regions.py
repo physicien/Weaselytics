@@ -665,7 +665,8 @@ def locate_peaks(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
             fits[j] = second
 
     # Drop the bad fits one by one, the smallest prominence first. Each
-    # leaves its samples to its neighbours, which are fitted again.
+    # leaves its samples to its neighbours, and an untrusted neighbour is
+    # fitted again.
     prom = peak_prominences(s, tops)[0]
     while not all(f.trusted for f in fits):
         k = min((k for k, f in enumerate(fits) if not f.trusted),

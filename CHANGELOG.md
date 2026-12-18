@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+
+* The peaks that set the regions of `custom_beads` are found by a new module, `weaselytics.regions`. A peak is a maximum of the raw signal above the prominence noise alone can reach (Dombi et al., 2027). Its width is that of a Gaussian fitted around it. The dip after the injection is detected, and the bumps it makes give no region (#31).
+* Overlapping regions are no longer merged: each peak but the narrowest keeps its own region and its own decimation.
+* A region that starts at the first sample is dropped (#31).
+* The part of the signal used to select the cutoff no longer ends inside the dip after the injection (#31).
+
+### Deprecations/Breaking Changes
+
+* The `adapt` and `drop_enclosing` options of `peaks_params` are removed.
+
 ## Version 0.2.1 (2026-12-04)
 
 This is a patch version with a build fix.

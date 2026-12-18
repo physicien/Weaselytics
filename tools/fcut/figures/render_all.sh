@@ -10,12 +10,15 @@
 # `git worktree prune` after deleting them clears the registrations.
 #
 # Usage:  ./render_all.sh --data DIR --example-data DIR
-#                         --example-cache DIR [method|stages|hist|all]
+#                         --example-cache DIR --scut-data DIR
+#                         [method|stages|hist|all]
 #   --data           raw data directory, holding <Molecule>/<stem>.txt;
-#                    read by fig_scut and the history figures
+#                    read by the history figures
 #   --example-data   synthetic dataset holding signals/<stem>.txt, the
 #                    worked example of segmentation.md
 #   --example-cache  r2_cache directory of that dataset's run
+#   --scut-data      synthetic dataset holding signals/<stem>.txt, read
+#                    by fig_scut
 #   The last argument picks the figures to render (default: all).
 set -u
 
@@ -25,23 +28,25 @@ IMG=$REPO/tools/fcut/images
 WORK=${WEASELYTICS_FIGURE_WORK:-$HERE/.work}
 PY=${WEASELYTICS_PY:-$HOME/virtualenv/DEV_WEASELYTICS_ENV/bin/python}
 HPY=${WEASELYTICS_HIST_PY:-$HOME/virtualenv/WEASELYTICS_HIST_ENV/bin/python}
-DATA= EXDATA= EXCACHE= WHAT=all
+DATA= EXDATA= EXCACHE= SCUTDATA= WHAT=all
 while [ $# -gt 0 ]; do
   case $1 in
     --data)          DATA=$2;    shift 2 ;;
     --example-data)  EXDATA=$2;  shift 2 ;;
     --example-cache) EXCACHE=$2; shift 2 ;;
+    --scut-data)     SCUTDATA=$2; shift 2 ;;
     *)               WHAT=$1;    shift ;;
   esac
 done
-[ -n "$DATA" ] && [ -n "$EXDATA" ] && [ -n "$EXCACHE" ] || {
+[ -n "$DATA" ] && [ -n "$EXDATA" ] && [ -n "$EXCACHE" ] \
+    && [ -n "$SCUTDATA" ] || {
   echo "usage: $0 --data DIR --example-data DIR" \
-       "--example-cache DIR [method|stages|hist|all]" >&2
+       "--example-cache DIR --scut-data DIR [method|stages|hist|all]" >&2
   exit 1
 }
 
 mkdir -p "$IMG" "$WORK"
-for p in "$PY" "$DATA" "$EXDATA" "$EXCACHE"; do
+for p in "$PY" "$DATA" "$EXDATA" "$EXCACHE" "$SCUTDATA"; do
   [ -e "$p" ] || { echo "missing: $p" >&2; exit 1; }
 done
 
@@ -71,7 +76,7 @@ if [ "$WHAT" = all ] || [ "$WHAT" = method ]; then
   sync_scripts
   ( cd "$WORK" && "$PY" fig_vocab.py  --data "$EXDATA" --cache "$EXCACHE" >/dev/null 2>&1 ) && conv "$WORK/fig_vocab.png"  method_vocabulary
   ( cd "$WORK" && "$PY" fig_stages.py --data "$EXDATA" --cache "$EXCACHE" >/dev/null 2>&1 ) && conv "$WORK/fig_stages.png" method_three_stages
-  ( cd "$WORK" && "$PY" fig_scut.py   --data "$DATA" >/dev/null 2>&1 ) && conv "$WORK/fig_scut.png"   method_scut
+  ( cd "$WORK" && "$PY" fig_scut.py   --data "$SCUTDATA" >/dev/null 2>&1 ) && conv "$WORK/fig_scut.png"   method_scut
   # fig_diag drives auto_beads, which writes the diagnostic itself under
   # its own output_dir, so the newest PNG there is the one wanted.
   rm -rf "$WORK/diagout" && mkdir -p "$WORK/diagout"

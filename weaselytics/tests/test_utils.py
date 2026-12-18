@@ -2,14 +2,12 @@ import numpy as np
 import pytest
 
 from weaselytics.utils import (
-    _drop_enclosing,
     _durbin_watson,
     _rolling_std,
     end_window,
     l1_trend_filter,
     merge_intervals,
     noise_level,
-    peaks_params,
     r2_dw,
     rm_ends_outliers,
 )
@@ -261,65 +259,3 @@ class TestL1TrendFilter:
             assert out is not s
         np.testing.assert_array_equal(s, kept)
         np.testing.assert_array_equal(l1_trend_filter(s, 0., 1.), s)
-
-
-class TestDropEnclosing:
-    @staticmethod
-    def _two(climb=0.):
-        t = np.arange(1000.)
-        s = 10. * np.exp(-0.5 * ((t - 300.) / 6.) ** 2)
-        s += 10.5 * np.exp(-0.5 * ((t - 328.) / 26.) ** 2)
-        return s + climb / (1. + np.exp(-(t - 470.) / 6.))
-
-    @pytest.mark.parametrize("climb", [0., 30., 300.])
-    def test_a_climbing_baseline_keeps_the_taller_peak(self, climb):
-        # The wide shoulder at 328 does not hide the taller peak at 301.
-        peaks, _ = peaks_params(self._two(climb), rel_prom_p=0.,
-                                drop_enclosing=True, negative=False)
-        assert 301 in peaks
-
-    def test_a_wide_feature_enclosing_a_taller_peak_is_dropped(self):
-        peaks, widths = np.array([400, 500]), np.array([8., 260.])
-        for offset in (0., -50.):
-            kept, _ = _drop_enclosing(peaks, widths,
-                                      np.array([9., 4.]) + offset)
-            assert kept.tolist() == [400]
-        # The shoulder of a taller peak is kept.
-        kept, _ = _drop_enclosing(peaks, widths, np.array([3., 4.]))
-        assert kept.tolist() == [400, 500]
-
-
-class TestPeaksParamsMinProm:
-    @staticmethod
-    def _two():
-        t = np.arange(600.)
-        s = 10. * np.exp(-0.5 * ((t - 200.) / 8.) ** 2)
-        return s + 0.5 * np.exp(-0.5 * ((t - 420.) / 8.) ** 2)
-
-    def test_gates_the_positive_peaks(self):
-        s = self._two()
-        for bar, n in ((0.1, 2), (1., 1), (20., 0)):
-            peaks, _ = peaks_params(s, rel_prom_p=0., min_prom=bar)
-            assert np.sum(s[peaks] > 0.1) == n
-
-    def test_gates_the_negative_peaks(self):
-        s = -self._two()
-        kw = dict(rel_prom_p=0., rel_prom_n=0.)
-        for bar, n in ((0.1, 2), (1., 1), (20., 0)):
-            peaks, _ = peaks_params(s, min_prom=bar, **kw)
-            assert np.sum(s[peaks] < -0.1) == n
-
-    def test_negative_peaks_can_be_left_out(self):
-        s = self._two() - np.roll(self._two(), 15)
-        both, _ = peaks_params(s, rel_prom_p=0., min_prom=0.1)
-        positive, widths = peaks_params(s, rel_prom_p=0., min_prom=0.1,
-                                        negative=False)
-        assert np.any(s[both] < -0.1)
-        assert len(positive) == len(widths)
-        assert np.all(s[positive] > 0.)
-
-    def test_zero_leaves_the_relative_gates(self):
-        s = self._two()
-        a, b = peaks_params(s), peaks_params(s, min_prom=0.)
-        np.testing.assert_array_equal(a[0], b[0])
-        np.testing.assert_array_equal(a[1], b[1])

@@ -9,6 +9,10 @@
 * A region that starts at the first sample is dropped (#31).
 * The part of the signal used to select the cutoff no longer ends inside the dip after the injection (#31).
 
+### Deprecations/Breaking Changes
+
+* The `adapt` and `drop_enclosing` options of `peaks_params` are removed.
+
 ## Version 0.2.1 (2026-12-04)
 
 This is a patch version with a build fix.

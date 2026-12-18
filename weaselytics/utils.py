@@ -25,10 +25,6 @@ References
    Simultaneous low-pass filtering and total variation denoising. IEEE
    Trans. Signal Process. 62(5), 1109-1124 (2014).
    doi:10.1109/TSP.2014.2298836
-.. [7] Chapel, S., Rouvière, F., Peppermans, V., Desmet, G. and Heinisch,
-   S. A comprehensive study on the phenomenon of total breakthrough in
-   liquid chromatography. J. Chromatogr. A 1653, 462399 (2021).
-   doi:10.1016/j.chroma.2021.462399
 """
 import numpy as np
 import pandas as pd
@@ -455,19 +451,15 @@ def l1_trend_filter(s: np.ndarray, lam: float, noise: float,
 def peaks_params(s: np.ndarray, rel_prom_p: float = 0.05,
                  rel_prom_n: float = 0.8,
                  rel_height_p: float = 0.5, rel_height_n: float = 0.5,
-                 width: int | None = None,
-                 min_prom: float = 0.,
-                 drop_enclosing: bool = False,
-                 negative: bool = True
+                 width: int | None = None
                  ) -> tuple[np.ndarray, np.ndarray]:
     """
     Locate the positive and negative peaks of a signal, with their
     widths.
 
     Positive and negative features are detected separately, each gated
-    on prominence relative to the strongest feature of its own sign and
-    on an absolute prominence, so the threshold does not depend on where
-    the baseline sits.
+    on prominence relative to the strongest feature of its own sign, so
+    the threshold does not depend on where the baseline sits.
 
     Parameters
     ----------
@@ -489,14 +481,6 @@ def peaks_params(s: np.ndarray, rel_prom_p: float = 0.05,
     width : number or ndarray or sequence, optional
         Minimum peak width in samples, or a ``(min, max)`` pair, passed
         to ``scipy.signal.find_peaks``. Default is `None`.
-    min_prom : float, optional
-        Prominence any peak needs, positive or negative, in the units of
-        `s`. Default is 0.
-    drop_enclosing : bool, optional
-        If True, discard any feature whose width encloses a taller
-        peak. See `_drop_enclosing`. Default is False.
-    negative : bool, optional
-        If False, only the positive peaks are located. Default is True.
 
     Returns
     -------
@@ -507,6 +491,12 @@ def peaks_params(s: np.ndarray, rel_prom_p: float = 0.05,
 
     Notes
     -----
+    A signal with no peak still returns its strongest wiggle of noise:
+    the bar is a share of the largest prominence present, and that one
+    always passes it. One dominant feature, such as the peak at the dead
+    time, raises the bar for every other peak of its sign, and the small
+    ones are then missed.
+
     A signal with no genuine negative peak can still yield one. The
     negative gate is a fraction of the deepest negative prominence
     present, and the prominence of a negative feature runs up to the top
@@ -526,13 +516,11 @@ def peaks_params(s: np.ndarray, rel_prom_p: float = 0.05,
                   if len(raw_params_p["prominences"]) > 0 else 0.0)
     max_prom_n = (raw_params_n["prominences"].max()
                   if len(raw_params_n["prominences"]) > 0 else 0.0)
-    prom_p = max(rel_prom_p * max_prom_p, min_prom)
-    prom_n = max(rel_prom_n * max_prom_n, min_prom)
+    prom_p = rel_prom_p * max_prom_p
+    prom_n = rel_prom_n * max_prom_n
 
     peaks_p, _ = find_peaks(s, prominence=prom_p, width=width)
     peaks_n, _ = find_peaks(-s, prominence=prom_n, width=width)
-    if not negative:
-        peaks_n = peaks_n[:0]
     widths_p = peak_widths(s, peaks_p, rel_height=rel_height_p)[0]
     widths_n = peak_widths(-s, peaks_n, rel_height=rel_height_n)[0]
 
@@ -542,59 +530,7 @@ def peaks_params(s: np.ndarray, rel_prom_p: float = 0.05,
 
     peaks = unsorted_peaks[index_array]
     widths = unsorted_widths[index_array]
-    if drop_enclosing and len(peaks) > 1:
-        peaks, widths = _drop_enclosing(peaks, widths, s[peaks])
     return peaks, widths
-
-
-def _drop_enclosing(peaks: np.ndarray, widths: np.ndarray,
-                    heights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Discard features that enclose a taller peak.
-
-    A chromatographic peak can carry a smaller shoulder inside its own
-    half-width, but never a taller peak. Structure that does, such as a
-    wave of the baseline with peaks on it, is not a peak, and the peaks
-    it encloses are what should define the region. A large injection in
-    a strong solvent can make such structure, between the breakthrough
-    peak near the dead time and the retained peak [7]_.
-
-    Parameters
-    ----------
-    peaks : array-like, shape (M,)
-        Peak indices, sorted.
-    widths : array-like, shape (M,)
-        Their widths in samples.
-    heights : array-like, shape (M,)
-        Their heights, in the same order.
-
-    Returns
-    -------
-    peaks, widths : numpy.ndarray
-        The surviving peaks and widths.
-
-    Notes
-    -----
-    A feature encloses another when the other's index falls strictly
-    inside ``peaks +- widths / 2``.
-
-    Every verdict is decided in one pass, against the heights of all the
-    features given, so a feature that is itself discarded can still
-    cause a discard. Given three nested features of rising height, the
-    outermost goes because the middle one is taller and inside it, while
-    the middle one goes in the same pass because the innermost is taller
-    and inside that. The outermost is therefore judged against something
-    the function has already rejected, and only the innermost survives.
-
-    """
-    lo = peaks - widths / 2.
-    hi = peaks + widths / 2.
-    inside = ((peaks[None, :] > lo[:, None])
-              & (peaks[None, :] < hi[:, None]))
-    np.fill_diagonal(inside, False)
-    taller = heights[None, :] > heights[:, None]
-    keep = ~(inside & taller).any(axis=1)
-    return peaks[keep], widths[keep]
 
 
 def merge_intervals(intervals: list[list[int]]) -> np.ndarray:

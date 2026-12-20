@@ -17,7 +17,7 @@ from weaselytics.baseline import (
     _split_regions,
     auto_beads,
 )
-from weaselytics.regions import locate_peaks
+from weaselytics.regions import _MIN_WINDOW, locate_peaks
 from weaselytics.utils import r2_dw
 
 
@@ -121,6 +121,23 @@ class TestRelevantRegions:
             assert peak_regions is None
             assert np.array_equal(sampling, [1])
             assert scut == len(s)
+
+    def test_a_peak_near_the_start_does_not_set_the_decimation(self):
+        # A narrow bump at sample 12, as some detectors give, is the
+        # narrowest peak found.
+        t = np.arange(2000.)
+        s = sum(h * np.exp(-0.5 * ((t - c) / w) ** 2)
+                for c, w, h in ((12., 2., 3.), (600., 5., 10.),
+                                (1300., 12., 8.)))
+        s += 0.02 * np.random.default_rng(2).normal(size=len(t))
+        peaks, widths, _ = locate_peaks(s)
+        assert peaks[0] < _MIN_WINDOW and widths[0] == widths.min()
+        peak_regions, sampling, scut = _relevant_regions(s)
+        regions, k = _split_regions(peaks[1:], widths[1:], scut)
+        assert np.array_equal(peak_regions, regions)
+        assert np.array_equal(sampling, k)
+        # With the bump, the peak at 600 would have had a region too.
+        assert len(_split_regions(peaks, widths, scut)[0]) == 2
 
     def test_a_negative_peak_gives_no_region(self):
         t = np.arange(2000, dtype=float)

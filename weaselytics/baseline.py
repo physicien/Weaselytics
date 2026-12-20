@@ -37,7 +37,11 @@ import numpy as np
 from pybaselines import Baseline
 
 from weaselytics.plot import plot_chromatogram, r2_plots
-from weaselytics.regions import locate_peaks
+from weaselytics.regions import (
+    _FWHM_TO_HALF_PEAK,
+    _MIN_WINDOW,
+    locate_peaks,
+)
 from weaselytics.segmentation import (
     classify_segments,
     detect_dips,
@@ -67,12 +71,6 @@ _R2_CHANNEL = "y-baseline-dw"
 # curve and its stored array were renamed from `stability`: the values
 # are unchanged, but the npz key is not, so pre-rename caches must miss.
 _SENSITIVITY_VERSION = "sens-1"
-
-
-# Half-width of a peak's bar, in FWHM. For a Gaussian, FWHM ≈ 2.355σ,
-# and ±2σ around the apex holds about 95% of the area: 4σ in all,
-# 4 / 2.355 ≈ 1.7 FWHM, so 0.85 FWHM on each side.
-_FWHM_TO_HALF_PEAK = 0.85
 
 
 class NoSurvivingRegionError(ValueError):
@@ -163,13 +161,15 @@ def _relevant_regions(
     Locate the peaks and the useful extent of the signal.
 
     Finds the peaks of the raw signal and their widths (see
-    ``weaselytics.regions.locate_peaks``), and gives every peak but the
-    narrowest a region reaching `_FWHM_TO_HALF_PEAK` (0.85) of its FWHM
-    on each side of its top (see `_split_regions`). The 0.85 is half of
-    the width that holds about 95% of a Gaussian peak, 1.70 FWHM. The
-    regions and their decimation factors control the per-region
-    stiffness of ``_custom_beads``; `scut` truncates the signal past the
-    last peak so the autocorrelation is not diluted by an empty tail.
+    ``weaselytics.regions.locate_peaks``), drops those whose region
+    would start within the first `_MIN_WINDOW` samples, and gives every
+    peak left but the narrowest a region reaching `_FWHM_TO_HALF_PEAK`
+    (0.85) of its FWHM on each side of its top (see `_split_regions`).
+    The 0.85 is half of the width that holds about 95% of a Gaussian
+    peak, 1.70 FWHM. The regions and their decimation factors control
+    the per-region stiffness of ``_custom_beads``; `scut` truncates the
+    signal past the last peak so the autocorrelation is not diluted by
+    an empty tail.
 
     Parameters
     ----------
@@ -182,7 +182,8 @@ def _relevant_regions(
         Start and stop indices of each region holding a peak, as
         ``data[start:stop]``, within ``[1, scut - 1]``. Regions can
         touch, and never overlap. `None` when there is no peak, only
-        one, or when every region reaches the first sample.
+        one, or when every region reaches the first sample, the peaks
+        near the start being dropped first.
     sampling : array-like of shape (M,)
         Decimation factor for each region: one point in every
         `sampling` is kept when the baseline is fitted, which stiffens
@@ -203,7 +204,15 @@ def _relevant_regions(
     Notes
     -----
     Every decimation is measured against the narrowest peak, so a false
-    peak narrower than the real ones stiffens every region.
+    peak narrower than the real ones stiffens every region. The bump
+    some detectors give at the start is such a peak, hence the peaks
+    near the start are dropped before the narrowest is chosen. The
+    first `_MIN_WINDOW` samples are the shortest window the noise is
+    measured on, so a peak there has less than any window on its left
+    (see ``weaselytics.regions._stands_out``).
+
+    Fails on a real peak that close to the start, which is dropped and
+    leaves the decimation to the next narrowest peak.
 
     Fails where ``locate_peaks`` does. A hump of the baseline taken for
     a peak gets a region, and the baseline cannot follow it there. Since
@@ -212,6 +221,8 @@ def _relevant_regions(
 
     """
     peaks, widths, dip_end = locate_peaks(s)
+    early = peaks - np.ceil(_FWHM_TO_HALF_PEAK * widths) < _MIN_WINDOW
+    peaks, widths = peaks[~early], widths[~early]
     # No peak at all: no region, uniform sampling and no truncation.
     if len(peaks) == 0:
         return None, np.array([1]), len(s)

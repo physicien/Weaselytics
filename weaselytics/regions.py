@@ -13,7 +13,9 @@ before any baseline is known:
    (`_fit_width`);
 4. the dip that follows the injection is looked for at the feet of the
    first peak with a good fit (`_find_dip`), and the bumps it makes are
-   dropped.
+   dropped;
+5. a peak that the signal beside it reaches on both sides is dropped
+   (`_stands_out`).
 
 References
 ----------
@@ -80,6 +82,16 @@ _DIP_LIMIT = float(norm.ppf(0.975))
 # FWHM of a Gaussian, in standard deviations.
 _FWHM_PER_SIGMA = 2. * np.sqrt(2. * np.log(2.))
 
+# Half-width of a peak's bar, in FWHM. For a Gaussian, FWHM ≈ 2.355σ,
+# and ±2σ around the apex holds about 95% of the area: 4σ in all,
+# 4 / 2.355 ≈ 1.7 FWHM, so 0.85 FWHM on each side.
+_FWHM_TO_HALF_PEAK = 0.85
+
+# Reach of another peak, in bars, left out of the sides a peak is
+# compared with. Chosen: two bars are 4 standard deviations, where a
+# Gaussian is under 0.1% of its height.
+_NEIGHBOUR_BARS = 2
+
 
 class _Fit(NamedTuple):
     """Width of one peak, as `_fit_width` returns it."""
@@ -87,6 +99,7 @@ class _Fit(NamedTuple):
     fwhm: float
     trusted: bool
     reach: int
+    apex: float
 
 
 def _quiet_windows(s: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
@@ -367,6 +380,9 @@ def _fit_width(s: np.ndarray, z: np.ndarray, quiet: np.ndarray,
         True if the width can be used.
     reach : int
         First sample any window reached before its last two cuts.
+    apex : float
+        Highest level of the fitted Gaussian and line over the samples
+        of the window, in the units of `s`. NaN when the fit failed.
 
     Notes
     -----
@@ -390,7 +406,7 @@ def _fit_width(s: np.ndarray, z: np.ndarray, quiet: np.ndarray,
         v = s[lo:hi] - s[lo]
         scale = np.ptp(v)
         if hi - lo < 6 or scale == 0.:
-            return _Fit(np.nan, False, reach)
+            return _Fit(np.nan, False, reach, np.nan)
         # Fitted in units of the peak, so that the unit and the length of
         # the signal do not matter.
         t, v = (np.arange(lo, hi) - top) / sigma, v / scale
@@ -416,7 +432,8 @@ def _fit_width(s: np.ndarray, z: np.ndarray, quiet: np.ndarray,
     # Nothing above the noise to explain when `total` is not positive.
     trusted = (total > 0. and 1. - left / total >= _MIN_R2
                and _MIN_WIDTH <= fwhm <= n)
-    return _Fit(fwhm, bool(trusted), reach)
+    apex = float(np.max(_bell(t, p)) * scale + s[lo])
+    return _Fit(fwhm, bool(trusted), reach, apex)
 
 
 def _local_baseline(s: np.ndarray, quiet: np.ndarray, i: int
@@ -565,6 +582,67 @@ def _beside_dip(s: np.ndarray, z: np.ndarray, quiet: np.ndarray,
     return keep
 
 
+def _stands_out(s: np.ndarray, tops: np.ndarray, fits: list[_Fit],
+                size: int) -> np.ndarray:
+    """
+    Tell the peaks that rise above the signal beside them.
+
+    On each side of the bar of a peak, over `size` samples, the highest
+    sample of the signal is compared with the highest value of the
+    fitted Gaussian and line over the samples of its window. A peak
+    whose two sides both reach that value does not stand out of the
+    signal around it. The samples within `_NEIGHBOUR_BARS`
+    bars of another peak are left out of the sides. A side left with no
+    sample, at an end of the signal or between other peaks, is not
+    reached.
+
+    Parameters
+    ----------
+    s : numpy.ndarray, shape (N,)
+        The signal.
+    tops : numpy.ndarray of int, shape (M,)
+        Index of each peak.
+    fits : list of _Fit, length M
+        Their fits, with a width and an apex.
+    size : int
+        Length of each side, in samples.
+
+    Returns
+    -------
+    numpy.ndarray of bool, shape (M,)
+        True for the peaks to keep.
+
+    Notes
+    -----
+    The noise limit comes from the quietest windows. A bump of noise
+    where the noise is louder passes it, and so does a bump inside the
+    injection dip; the signal beside them reaches as high.
+
+    Fails on a bump of noise whose sides stay just under its top, which
+    is kept. Fails on a low peak beside a peak that was not found, whose
+    flank reaches its top: it is dropped. The same happens beside a
+    strongly tailing peak, or one thousands of times taller, whose flank
+    still reaches that top past `_NEIGHBOUR_BARS` bars.
+
+    """
+    bars = np.ceil(_FWHM_TO_HALF_PEAK
+                   * np.array([f.fwhm for f in fits])).astype(int)
+    keep = np.ones(len(tops), bool)
+    for k, (top, fit) in enumerate(zip(tops, fits)):
+        busy = np.zeros(len(s), bool)
+        for j in np.flatnonzero(np.arange(len(tops)) != k):
+            reach = _NEIGHBOUR_BARS * bars[j]
+            busy[max(tops[j] - reach, 0):tops[j] + reach + 1] = True
+        reached = []
+        for a, b in ((top - bars[k] - size, top - bars[k]),
+                     (top + bars[k] + 1, top + bars[k] + 1 + size)):
+            a, b = max(a, 0), min(max(b, 0), len(s))
+            side = s[a:b][~busy[a:b]]
+            reached.append(len(side) > 0 and side.max() >= fit.apex)
+        keep[k] = not all(reached)
+    return keep
+
+
 def locate_peaks(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
     """
     Find the peaks of a raw signal, their widths, and the injection dip.
@@ -600,7 +678,9 @@ def locate_peaks(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
     Gaussian. They are dropped one by one, so that the maxima noise
     makes on a tall peak go before its top. In a quiet window, a peak
     wider than the window at half prominence is dropped too: it looks
-    straight inside the window, so it is a bump of the baseline.
+    straight inside the window, so it is a bump of the baseline. Last, a
+    peak is dropped when the signal on both sides of it, over one window,
+    reaches the top of its fitted curve, see `_stands_out`.
 
     A negative peak is never returned.
 
@@ -676,5 +756,8 @@ def locate_peaks(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
         for j in (k - 1, k):
             if 0 <= j < len(tops) and not fits[j].trusted:
                 fits[j] = fit(j, tops, dip_end)
+
+    keep = _stands_out(s, tops, fits, size)
+    tops, fits = tops[keep], [f for f, k in zip(fits, keep) if k]
 
     return tops, np.array([f.fwhm for f in fits], dtype=float), dip_end

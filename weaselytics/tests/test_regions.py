@@ -14,6 +14,7 @@ from weaselytics.regions import (
     _local_baseline,
     _noise_limit,
     _quiet_windows,
+    _stands_out,
     locate_peaks,
 )
 
@@ -161,6 +162,13 @@ class TestFitWidth:
         s = _peaks(100, (50., 5., 1.))
         fit = _fit_width(s, s, self._NONE, 0.02, 50, 5., 48, 52)
         assert np.isnan(fit.fwhm) and not fit.trusted
+        assert np.isnan(fit.apex)
+
+    def test_the_apex_is_the_top_of_the_fitted_curve(self):
+        # A Gaussian of 5 on a line that reaches 3 under its top.
+        s = _peaks(600, (300., 8., 5.)) + 0.01 * np.arange(600)
+        fit = _fit_width(s, s, self._NONE, 0.02, 300, 12., 0, 599)
+        assert fit.apex == pytest.approx(8., abs=0.05)
 
     def test_the_jacobian(self):
         t = np.linspace(-3., 3., 30)
@@ -217,6 +225,45 @@ class TestDip:
         keep = _beside_dip(s, z, quiet, noise, np.array([300, 330, 900]),
                            foot)
         assert keep.tolist() == [True, False, True]
+
+
+class TestStandsOut:
+    """A peak is dropped when the signal on both sides reaches it."""
+
+    @staticmethod
+    def _fit(apex):
+        # A bar of ceil(0.85 * 4) = 4 samples.
+        return rg._Fit(4., True, 0, apex)
+
+    def test_both_sides_reaching_the_top_drop_the_peak(self):
+        s = np.zeros(300)
+        s[[100, 150, 200]] = 1.
+        assert not _stands_out(s, np.array([150]), [self._fit(1.)], 50)[0]
+
+    def test_one_side_under_the_top_keeps_the_peak(self):
+        s = np.zeros(300)
+        s[[100, 150]], s[200] = 1., 0.9
+        assert _stands_out(s, np.array([150]), [self._fit(1.)], 50)[0]
+
+    def test_the_sides_start_past_the_bar(self):
+        # Within the bar, the peak's own samples do not count.
+        s = np.zeros(300)
+        s[[147, 150, 153]] = 1.
+        assert _stands_out(s, np.array([150]), [self._fit(1.)], 50)[0]
+
+    def test_a_side_at_the_end_of_the_signal_is_not_reached(self):
+        s = np.zeros(300)
+        s[[3, 40]] = 1.
+        assert _stands_out(s, np.array([3]), [self._fit(1.)], 50)[0]
+
+    def test_another_peak_is_left_out_of_the_sides(self):
+        # The taller peak at 190 is within the right side of the one at
+        # 150, but its two bars are left out.
+        s = np.zeros(300)
+        s[[100, 150]], s[190] = 1., 5.
+        keep = _stands_out(s, np.array([150, 190]),
+                           [self._fit(1.), self._fit(5.)], 50)
+        assert keep.tolist() == [True, True]
 
 
 class TestLocatePeaks:

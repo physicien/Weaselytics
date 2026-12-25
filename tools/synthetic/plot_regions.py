@@ -4,8 +4,10 @@ Peaks and relevant regions of every signal of a set.
 One figure per signal, two panels:
 
 * the peaks, one bar per peak of `weaselytics.regions.locate_peaks`, the
-  bracket ``apex +- ceil(0.85 w)``; the narrowest peak gets no region and
-  its bar is drawn empty;
+  bracket ``apex +- ceil(0.85 w)``, without the peaks whose bar starts
+  within the first `_MIN_WINDOW` samples, which `_relevant_regions`
+  drops; the narrowest peak left gets no region and its bar is drawn
+  empty;
 * the regions `weaselytics.baseline._relevant_regions` returns, with
   their decimation. Giving each sample to the narrowest bar that holds it
   must give them back exactly, or the script stops.
@@ -54,7 +56,7 @@ from matplotlib.patches import Patch, Rectangle  # noqa: E402
 
 import weaselytics.baseline as B  # noqa: E402
 from weaselytics.parsers import ParsedData  # noqa: E402
-from weaselytics.regions import locate_peaks  # noqa: E402
+from weaselytics.regions import _MIN_WINDOW, locate_peaks  # noqa: E402
 from weaselytics.utils import merge_intervals  # noqa: E402
 
 REAL, FAKE, PLAIN = '#1b9e77', '#d95f02', '#386cb0'
@@ -129,14 +131,16 @@ def brackets(y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
         regions, sampling = np.zeros((0, 2), int), np.zeros(0, int)
     p, w, _ = locate_peaks(y)
     buf = np.ceil(_HALF * w).astype(int)
+    # `_relevant_regions` drops these before it takes the narrowest.
+    early = p - buf < _MIN_WINDOW
+    p, w, buf = p[~early], w[~early], buf[~early]
     br = np.array([p - buf, p + buf]).T.reshape(-1, 2)
     keep = (w > np.min(w)) if len(w) else np.zeros(0, bool)
     rebuilt, steps = [], []
     if len(p):
-        # Each sample goes to the narrowest bar that holds it, among the
-        # bars that start after the first sample.
+        # Each sample goes to the narrowest bar that holds it.
         i = np.arange(scut - 1)[:, None]
-        held = (br[:, 0] > 0) & (i >= br[:, 0]) & (i < br[:, 1])
+        held = (i >= br[:, 0]) & (i < br[:, 1])
         cost = np.where(held, w, np.inf)
         of = np.where(held.any(axis=1), cost.argmin(axis=1), -1)
         cuts = np.r_[0, np.flatnonzero(np.diff(of)) + 1, len(of)]

@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from weaselytics.baseline import _relevant_regions
+from weaselytics.regions import _quiet_windows, locate_peaks
 from weaselytics.utils import noise_level
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -54,6 +55,17 @@ class TestRegions:
             assert len(p) == len(w) == len(br) == len(keep)
             assert keep.sum() == max(len(p) - 1, 0) or len(p) == 0
 
+    def test_a_peak_near_the_start_is_left_out(self):
+        i = np.arange(2000)
+        y = np.random.default_rng(0).normal(0., 0.1, 2000)
+        for apex, fwhm in ((12, 8.), (600, 20.), (1200, 30.)):
+            y += 20. * np.exp(-4. * np.log(2.) * ((i - apex) / fwhm) ** 2)
+        found = locate_peaks(y)[0]
+        p, w, br, keep, reg, k, scut = regions.brackets(y)
+        assert found[0] < 20 and np.array_equal(p, found[1:])
+        # The narrowest of the peaks left, the one at 600, has no region.
+        assert keep.tolist() == [False, True] and len(reg) == 1
+
     def test_theory_mask_is_the_bracket_the_code_aims_for(self):
         tb, mask = regions.theory_mask([(50., 10.), (5., 20.)], 100)
         assert tb.tolist() == [[41, 59], [0, 22]]
@@ -87,23 +99,25 @@ class TestRegions:
 
 
 class TestNoise:
-    def test_the_steps_rebuild_the_package_estimate(self):
+    def test_the_steps_rebuild_the_package_windows(self):
         for d in _signals():
             st = noise.steps(d['y'])
-            assert st['noise'] == pytest.approx(
-                noise_level(d['y'], min_run=noise.MIN_RUN))
-            assert len(st['free']) == len(d['y']) // noise.WINDOW
+            sigma, quiet, pool = _quiet_windows(d['y'])
+            assert st['noise'] == pytest.approx(sigma)
+            assert st['quiet'].sum() == len(quiet)
+            assert np.allclose(st['rest'][st['quiet']].ravel(), pool)
 
-    def test_the_window_is_the_package_default(self):
-        y = np.random.default_rng(0).normal(0., 1., 1000)
-        assert noise.steps(y)['noise'] == pytest.approx(
-            noise_level(y, min_run=noise.MIN_RUN))
-        assert noise.WINDOW == 20
+    def test_the_level_is_the_one_of_the_smoothing(self):
+        for d in _signals():
+            assert noise.steps(d['y'])['level'] == noise_level(
+                d['y'], min_run=3)
 
-    def test_window_sd_of_a_line_plus_noise_is_the_noise(self):
+    def test_the_limit_is_the_smallest_prominence_of_a_peak(self):
         rng = np.random.default_rng(1)
         y = 0.3 * np.arange(20000) + rng.normal(0., 2., 20000)
-        assert np.median(noise.window_sd(y)) == pytest.approx(2., rel=0.05)
+        st = noise.steps(y)
+        assert st['noise'] == pytest.approx(2., rel=0.05)
+        assert st['noise'] < st['limit'] <= np.ptp(st['rest'][st['quiet']])
 
     def test_on_peak(self):
         sig = np.zeros(60)

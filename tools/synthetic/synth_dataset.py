@@ -79,8 +79,8 @@ from scipy.optimize import brentq, minimize_scalar  # noqa: E402
 from scipy.special import erfc, erfcx  # noqa: E402
 from scipy.stats import exponnorm, skewnorm  # noqa: E402
 
-from weaselytics.baseline import _MIN_PROM_NOISE, _MIN_WIDTH  # noqa: E402
 from weaselytics.peakfitting import pearson7  # noqa: E402
+from weaselytics.regions import _MIN_WIDTH  # noqa: E402
 
 # Peaks per signal, drawn uniformly unless `--n-peaks` fixes the
 # count: 1 to 30, as in the synthetic data of Komsta (2011, p. 724,
@@ -108,24 +108,23 @@ NOISE_CASES = {'snr30': 30., 'snr25': 25., 'snr20': 20.}
 # per type, is ten times the typical size of its baselines, and the lower
 # end is it over `HEIGHT_SPAN`. Chosen by eye to match the contrast and
 # the spread of heights in Ning et al. (2014, Figs. 5 and 6). No height is
-# drawn below `MIN_SNR` noise standard deviations, the prominence the
-# peak detection of `weaselytics.baseline` asks for (`_MIN_PROM_NOISE`).
-# That is twice the limit of detection, which MacDougall et al. (1980,
-# Eq. (9)) place three standard deviations of the blank above it. Snyder,
+# drawn below `MIN_SNR` noise standard deviations. Chosen: it is twice
+# the limit of detection, which MacDougall et al. (1980, Eq. (9)) place
+# three standard deviations of the blank above it. Snyder,
 # Kirkland & Dolan (2009, §11.2.5.1) call S/N = 3 a commonly accepted
 # definition of the limit of detection. They measure the noise peak to peak
 # (§4.2.3.1, Fig. 4.7), which is larger than the standard deviation.
 HEIGHT_MAX = {1: 40., 2: 90., 3: 50., 4: 80., 5: 120.}
 HEIGHT_SPAN = 60.
-MIN_SNR = _MIN_PROM_NOISE
+MIN_SNR = 6.
 
 _FWHM_PER_SIGMA = 2.3548
 
 # Narrowest FWHM, in samples, of a plate-model peak or of the positive
 # lobe of the t0 disturbance. It is one sample above `_MIN_WIDTH`, the
-# narrowest peak the peak detection keeps. Chosen, because the smoothing
-# of the detection narrows a peak, and the negative lobe of the t0
-# disturbance narrows its positive lobe further.
+# narrowest peak the peak detection keeps. Chosen, because the noise
+# moves the measured width, and the negative lobe of the t0 disturbance
+# narrows its positive lobe.
 MIN_DRAWN_WIDTH = _MIN_WIDTH + 1
 
 # Peak shapes, chosen with `--peak-model`; see `peak_profile`.
@@ -1284,15 +1283,13 @@ def _fit_detection(specs: list[dict], n_plates: float) -> list[dict]:
     """
     Move the plate-model peaks too narrow for the peak detection.
 
-    The peak detection of `weaselytics.baseline._relevant_regions` keeps
-    no peak narrower than `_MIN_WIDTH` samples, measured at half
-    prominence on its smoothed copy of the signal. Under the plate model
-    the width grows with the retention time, so a peak whose FWHM is
-    below `MIN_DRAWN_WIDTH` is moved later, to the first place where it
-    reaches it, with the plate number of the signal. The other peaks
-    keep their place and width. The FWHM is that of the Gaussian of the
-    peak's ``sigma``; a Pearson VII (see `pearson7_width`) or an EMG
-    peak is at least that wide.
+    `weaselytics.regions.locate_peaks` keeps no peak narrower than
+    `_MIN_WIDTH` samples. Under the plate model the width grows with the
+    retention time, so a peak whose FWHM is below `MIN_DRAWN_WIDTH` is
+    moved later, to the first place where it reaches it, with the plate
+    number of the signal. The other peaks keep their place and width.
+    The FWHM is that of the Gaussian of the peak's ``sigma``; a Pearson
+    VII (see `pearson7_width`) or an EMG peak is at least that wide.
 
     Parameters
     ----------

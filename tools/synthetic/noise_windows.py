@@ -6,7 +6,7 @@ signal.
 out from a rolling mean, and takes the median, over the windows with no
 flagged sample, of the standard deviation about a straight line. Its
 steps are rebuilt here with the window `noise_level` uses by default and
-the ``min_run`` that `_relevant_regions` passes; the result must equal
+the ``min_run`` that `locate_peaks` passes; the result must equal
 the package's, or the script stops.
 
 Three panels: the signal with the windows used (green) and rejected
@@ -42,13 +42,13 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from scipy.ndimage import convolve1d  # noqa: E402
 
-import weaselytics.baseline as B  # noqa: E402
 from weaselytics.parsers import ParsedData  # noqa: E402
+from weaselytics.regions import _MIN_WIDTH  # noqa: E402
 from weaselytics.utils import _runs, noise_level  # noqa: E402
 
 USED, ONPEAK, REJECTED, FLAG = '#1b9e77', '#e7298a', '0.85', '#d95f02'
 WINDOW = inspect.signature(noise_level).parameters['window'].default
-MIN_RUN = B._MIN_WIDTH
+MIN_RUN = _MIN_WIDTH
 
 
 def window_sd(s: np.ndarray, window: int = WINDOW) -> np.ndarray:
@@ -91,7 +91,7 @@ def steps(s: np.ndarray, window: int = WINDOW, min_run: int = MIN_RUN
         Window length. Default that of `noise_level`.
     min_run : int, optional
         Shortest run of flagged samples. Default that of
-        `_relevant_regions`.
+        `locate_peaks`.
 
     Returns
     -------

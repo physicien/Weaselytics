@@ -25,12 +25,6 @@ References
 .. [4] Bauer, F. and Kindermann, S. The quasi-optimality criterion for
    classical inverse problems. Inverse Probl. 24(3), 035002 (2008).
    doi:10.1088/0266-5611/24/3/035002
-.. [5] MacDougall, D. et al. Guidelines for data acquisition and data
-   quality evaluation in environmental chemistry. Anal. Chem. 52(14),
-   2242-2249 (1980). doi:10.1021/ac50064a004
-.. [6] Kaiser, H. Report for analytical chemists. II. Quantitation in
-   elemental analysis. Anal. Chem. 42(4), 26A-59A (1970).
-   doi:10.1021/ac60286a027
 """
 import hashlib
 import logging
@@ -43,6 +37,11 @@ import numpy as np
 from pybaselines import Baseline
 
 from weaselytics.plot import plot_chromatogram, r2_plots
+from weaselytics.regions import (
+    _FWHM_TO_HALF_PEAK,
+    _MIN_WINDOW,
+    locate_peaks,
+)
 from weaselytics.segmentation import (
     classify_segments,
     detect_dips,
@@ -56,10 +55,6 @@ from weaselytics.segmentation import (
 from weaselytics.utils import (
     _durbin_watson,
     end_window,
-    l1_trend_filter,
-    merge_intervals,
-    noise_level,
-    peaks_params,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,20 +71,6 @@ _R2_CHANNEL = "y-baseline-dw"
 # curve and its stored array were renamed from `stability`: the values
 # are unchanged, but the npz key is not, so pre-rename caches must miss.
 _SENSITIVITY_VERSION = "sens-1"
-
-
-# Prominence a peak needs, in units of the noise. Kaiser [6] and
-# MacDougall et al. [5] set the limit of detection at 3, with a 7% risk
-# of a false positive and of a false negative according to [5].
-# Chosen: 6.
-_MIN_PROM_NOISE = 6.
-
-# Smallest width of a peak, in samples. Chosen.
-_MIN_WIDTH = 3
-
-# Strength of the l1 trend filter the peaks are detected on, in units of
-# the noise. Chosen.
-_TREND_LAM_NOISE = 6.
 
 
 class NoSurvivingRegionError(ValueError):
@@ -115,18 +96,78 @@ class NoSurvivingRegionError(ValueError):
         self.plot_data = plot_data
 
 
+def _split_regions(peaks: np.ndarray, widths: np.ndarray, scut: int
+                   ) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Give each peak but the narrowest its own region and decimation.
+
+    The region of a peak reaches `_FWHM_TO_HALF_PEAK` of its FWHM on
+    each side of its top. Where regions overlap, the narrower peak keeps
+    the samples, so the regions of neighbours touch. The narrowest peak
+    gets no region.
+
+    Parameters
+    ----------
+    peaks : numpy.ndarray of int, shape (K,)
+        Index of each peak.
+    widths : numpy.ndarray of float, shape (K,)
+        Their FWHM, in samples.
+    scut : int
+        End of the useful part of the signal, exclusive.
+
+    Returns
+    -------
+    regions : numpy.ndarray of int, shape (M, 2)
+        Start and stop of each region, sorted, within
+        ``[1, scut - 1]``.
+    sampling : numpy.ndarray of int, shape (M,)
+        Decimation of each region: half the full region of its peak, in
+        units of the narrowest FWHM, rounded up.
+
+    Notes
+    -----
+    A peak whose region would reach the first sample gets none: this
+    drops the bump some detectors give there, or a hump of the baseline,
+    but a real peak there loses its region too (#31).
+
+    A wide peak with a narrower one inside its region is cut in two
+    regions, both with its own decimation.
+
+    Fails where a whole group of overlapping peaks stands on a baseline
+    that bends under it. Each region is stiff enough for its own peak
+    only. With a high cutoff, the baseline then climbs into the group
+    more than it would under a single region.
+
+    """
+    half = np.ceil(_FWHM_TO_HALF_PEAK * widths).astype(int)
+    narrowest = np.min(widths)
+    owner = np.full(scut, -1)
+    # Widest first, so that a narrower peak takes the samples over.
+    for k in np.argsort(-widths, kind='stable'):
+        if peaks[k] - half[k] > 0:
+            owner[peaks[k] - half[k]:min(peaks[k] + half[k], scut - 1)] = k
+    edges = np.flatnonzero(np.diff(owner)) + 1
+    starts, stops = np.r_[0, edges], np.r_[edges, scut]
+    of = owner[starts]
+    keep = (of >= 0) & (widths[of] > narrowest)
+    regions = np.array([starts[keep], stops[keep]]).T
+    return regions, np.ceil(half[of[keep]] / narrowest).astype(int)
+
+
 def _relevant_regions(
     s: np.ndarray
 ) -> tuple[np.ndarray | None, np.ndarray, int]:
     """
     Locate the peaks and the useful extent of the signal.
 
-    Finds the peaks in a smoothed copy of the signal, brackets every
-    peak but the narrowest with a window reaching 0.85 of that peak's
-    FWHM on each side of its apex, and merges brackets that overlap. The
-    0.85 is half of the width that holds about 95% of a Gaussian peak,
-    1.70 FWHM. The regions and their decimation factors control the
-    per-region stiffness of ``_custom_beads``; `scut` truncates the
+    Finds the peaks of the raw signal and their widths (see
+    ``weaselytics.regions.locate_peaks``), drops those whose region
+    would start within the first `_MIN_WINDOW` samples, and gives every
+    peak left but the narrowest a region reaching `_FWHM_TO_HALF_PEAK`
+    (0.85) of its FWHM on each side of its top (see `_split_regions`).
+    The 0.85 is half of the width that holds about 95% of a Gaussian
+    peak, 1.70 FWHM. The regions and their decimation factors control
+    the per-region stiffness of ``_custom_beads``; `scut` truncates the
     signal past the last peak so the autocorrelation is not diluted by
     an empty tail.
 
@@ -139,8 +180,10 @@ def _relevant_regions(
     -------
     peak_regions : array-like, shape (M,2), or None
         Start and stop indices of each region holding a peak, as
-        ``data[start:stop]``, within ``[0, scut - 1]``. `None` when
-        there is no peak, or only one.
+        ``data[start:stop]``, within ``[1, scut - 1]``. Regions can
+        touch, and never overlap. `None` when there is no peak, only
+        one, or when every region reaches the first sample, the peaks
+        near the start being dropped first.
     sampling : array-like of shape (M,)
         Decimation factor for each region: one point in every
         `sampling` is kept when the baseline is fitted, which stiffens
@@ -149,88 +192,47 @@ def _relevant_regions(
         ``_beads``.
     scut : int
         Exclusive bound of the useful extent: the sweep runs on
-        ``s[:scut]``. Equals ``len(s)`` when the last peak leaves no
-        room after it.
+        ``s[:scut]``, two FWHM past the last peak, or the end of the
+        injection dip if it is later. Equals ``len(s)`` when the last
+        peak leaves no room after it.
 
     Raises
     ------
     ValueError
-        If no window of the signal is free of peaks, see `noise_level`.
+        If the signal is shorter than 20 samples, or if no window of it
+        is free of peaks, see `noise_level`.
 
     Notes
     -----
-    A peak has to stand out by `_MIN_PROM_NOISE` times the noise. A
-    negative peak gives no region.
+    Every decimation is measured against the narrowest peak, so a false
+    peak narrower than the real ones stiffens every region. The bump
+    some detectors give at the start is such a peak, hence the peaks
+    near the start are dropped before the narrowest is chosen. The
+    first `_MIN_WINDOW` samples are the shortest window the noise is
+    measured on, so a peak there has less than any window on its left
+    (see ``weaselytics.regions._stands_out``).
 
-    The smoothed copy is the l1 trend filter of the signal, whose
-    strength is `_TREND_LAM_NOISE` times the noise. See
-    `l1_trend_filter`.
+    Fails on a real peak that close to the start, which is dropped and
+    leaves the decimation to the next narrowest peak.
 
-    Fails where the noise is slower than the windows of `noise_level`:
-    the noise estimate is then too small, and a bump of slow noise is
-    admitted as a peak. Since `scut` follows the last admitted feature,
-    such a bump near the tail extends the swept region. A signal whose
-    noise is zero is not smoothed, and any bump at least `_MIN_WIDTH`
-    samples wide is a peak.
-
-    Nothing rejects baseline structure that stands out from the noise: a
-    wave of the baseline, or the bump some detectors give at the start
-    of a record.
-
-    Widths are measured at half prominence, the default of scipy. They
-    set the 0.85 buffer and the decimation.
+    Fails where ``locate_peaks`` does. A hump of the baseline taken for
+    a peak gets a region, and the baseline cannot follow it there. Since
+    `scut` follows the last peak, a missed last peak is cut off the
+    swept part, and a bump near the tail extends it.
 
     """
-    noise = noise_level(s, min_run=_MIN_WIDTH)
-    z = l1_trend_filter(s, _TREND_LAM_NOISE * noise, noise)
-    # A feature carrying taller peaks is structure, not a peak: the
-    # peaks on it are what define the region.
-    rel_peaks, rel_widths = peaks_params(
-        z, width=_MIN_WIDTH, rel_prom_p=0., min_prom=_MIN_PROM_NOISE * noise,
-        drop_enclosing=True, negative=False)
-
-    # No peak at all: fall back to the documented degraded mode (no
-    # peak regions, uniform sampling and no truncation) instead of
-    # crashing on the empty array below.
-    if len(rel_peaks) == 0:
+    peaks, widths, dip_end = locate_peaks(s)
+    early = peaks - np.ceil(_FWHM_TO_HALF_PEAK * widths) < _MIN_WINDOW
+    peaks, widths = peaks[~early], widths[~early]
+    # No peak at all: no region, uniform sampling and no truncation.
+    if len(peaks) == 0:
         return None, np.array([1]), len(s)
-    ratio_w = rel_widths/np.min(rel_widths)
-
-    # Peak full width
-    # NOTE: Assuming that `rel_widths` is the FWHM and that the peak is
-    #       gaussian, `buffer` is equal to half of the full peak width.
-    #       For a Gaussian: FWHM ≈ 2.355σ. To capture ~95 % of the peak
-    #       area we need ±2σ from the center. That's 4σ total =
-    #       4 / 2.355 ≈ 1.7 × FWHM, so each side gets 0.85 × FWHM.
-    _FWHM_TO_HALF_PEAK = 0.85
-    buffer = np.ceil(_FWHM_TO_HALF_PEAK * rel_widths).astype(int)
-    left_lim = rel_peaks - buffer
-    right_lim = rel_peaks + buffer
-    full_widths = np.array([left_lim,right_lim]).T
-
-    # Signal cutoff
-    arg_last_peak = rel_peaks.argmax()
-    pos_last_peak = rel_peaks[arg_last_peak]
-    buffer_last_peak = int(np.ceil(2*rel_widths)[arg_last_peak])
-    scut = min(len(s), pos_last_peak + buffer_last_peak)
-
-    # Peak regions and sampling
-    large_peaks = full_widths[ratio_w > 1]      # Ignore the narrowest peak
-    peak_regions = merge_intervals(large_peaks)
+    # Cut inside the injection dip, the signal would end on its slope.
+    scut = min(len(s), max(int(peaks[-1] + np.ceil(2. * widths[-1])),
+                           dip_end + 1))
+    peak_regions, sampling = _split_regions(peaks, widths, scut)
     if len(peak_regions) == 0:
-        peak_regions = None
-        sampling = np.array([1])
-    else:
-        # A region has to lie within the part of the signal that the
-        # sweep fits, and its values must be less than `scut`.
-        peak_regions = np.clip(peak_regions, 0, scut - 1)
-        # The region width covers 2×buffer per peak (= 2 × 0.85 × FWHM),
-        # so dividing by 2 converts it to buffer units. Combined with the
-        # division by rel_widths (FWHM), an isolated peak yields sampling≈1
-        # (keep all points). Without the /2, sampling would be ≈2, making
-        # the baseline unnecessarily stiff for isolated peaks.
-        sampling = np.ceil((peak_regions[:,1]-peak_regions[:,0])/2
-                           /np.min(rel_widths)).astype(int)
+        return None, np.array([1]), scut
     return peak_regions, sampling, scut
 
 def _log_transform(s: np.ndarray, epsilon: float = 1) -> np.ndarray:
@@ -1345,8 +1347,8 @@ def auto_beads(s: np.ndarray, x: np.ndarray,
     ValueError
         Raised if `asymmetry` is not greater than 0, if `method` is not
         one of the allowed methods, or if `freq_cutoff` is not in
-        (0, 0.5). Also if no window of the signal is free of
-        peaks, see `utils.noise_level`.
+        (0, 0.5). Also if the signal is shorter than 20 samples, or if
+        no window of it is free of peaks, see `utils.noise_level`.
     NoSurvivingRegionError
         Raised when the cutoff is being selected and stage-2 trimming
         leaves no plateau. A subclass of `ValueError`. When

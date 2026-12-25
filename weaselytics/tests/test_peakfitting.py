@@ -60,6 +60,23 @@ class TestPeaksParams:
         main = peaks[np.absolute(y[peaks]).argmax()]
         assert np.isclose(x[main], 5.0, atol=0.5)
 
+    def test_negative_peaks_are_gated_and_sorted(self):
+        # A deep dip before a tall peak, then a shallow dip and a small
+        # bump that the relative gates leave out.
+        t = np.arange(1000.)
+
+        def g(c, w, h):
+            return h * np.exp(-0.5 * ((t - c) / w) ** 2)
+
+        y = (g(200., 8., -6.) + g(500., 10., 10.) + g(700., 8., -1.)
+             + g(850., 8., 0.3))
+        peaks, widths = peaks_params(y)
+        assert peaks.tolist() == [200, 500]
+        # Widths follow the peaks. That of the peak is taken at half its
+        # prominence, which runs down to the bottom of the dip.
+        assert np.isclose(widths[0], 8. * 2.3548, rtol=0.01)
+        assert widths[1] > 10. * 2.3548
+
     def test_positive_peaks_only(self):
         rng = np.random.default_rng(42)
         y = np.abs(rng.normal(size=100)) + 0.1

@@ -46,10 +46,11 @@ def _signals(k=6):
 class TestRegions:
     def test_the_brackets_rebuild_the_package_regions(self):
         for d in _signals():
-            p, w, br, keep, reg, scut = regions.brackets(d['y'])
+            p, w, br, keep, reg, k, scut = regions.brackets(d['y'])
             ref, _, ref_scut = _relevant_regions(d['y'])
             ref = np.zeros((0, 2), int) if ref is None else ref
             assert np.array_equal(reg, ref) and scut == ref_scut
+            assert len(k) == len(reg)
             assert len(p) == len(w) == len(br) == len(keep)
             assert keep.sum() == max(len(p) - 1, 0) or len(p) == 0
 

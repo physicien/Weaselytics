@@ -320,7 +320,8 @@ def noise_level(s: np.ndarray, window: int = 20, min_run: int = 3,
     Raises
     ------
     ValueError
-        If no window is free of peaks.
+        If `s` is shorter than `window`, or if no window is free of
+        peaks.
 
     Notes
     -----
@@ -343,6 +344,9 @@ def noise_level(s: np.ndarray, window: int = 20, min_run: int = 3,
 
     """
     s = np.asarray(s, dtype=float)
+    if len(s) < window:
+        raise ValueError(f"the signal has {len(s)} samples, and at least "
+                         f"{window} are needed to measure its noise")
     # Centred mean: an even window has half a sample at each end.
     weights = np.ones(window)
     if window % 2 == 0:

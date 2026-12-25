@@ -664,7 +664,8 @@ def locate_peaks(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
     Raises
     ------
     ValueError
-        If no window of the signal is free of peaks, see `noise_level`.
+        If the signal is shorter than 20 samples, or if no window of it
+        is free of peaks, see `noise_level`.
 
     Notes
     -----

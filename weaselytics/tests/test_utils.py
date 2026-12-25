@@ -197,6 +197,13 @@ class TestNoiseLevel:
         with pytest.raises(ValueError, match="free of peaks"):
             noise_level(s, window=300)
 
+    def test_a_signal_shorter_than_a_window_raises(self):
+        s = np.random.default_rng(0).normal(size=20)
+        assert noise_level(s) > 0.
+        for n in (0, 1, 19):
+            with pytest.raises(ValueError, match=f"has {n} samples"):
+                noise_level(s[:n])
+
 
 class TestL1TrendFilter:
     def test_a_straight_line_is_left_alone(self):

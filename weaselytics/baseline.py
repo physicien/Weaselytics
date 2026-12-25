@@ -199,7 +199,8 @@ def _relevant_regions(
     Raises
     ------
     ValueError
-        If no window of the signal is free of peaks, see `noise_level`.
+        If the signal is shorter than 20 samples, or if no window of it
+        is free of peaks, see `noise_level`.
 
     Notes
     -----
@@ -1346,8 +1347,8 @@ def auto_beads(s: np.ndarray, x: np.ndarray,
     ValueError
         Raised if `asymmetry` is not greater than 0, if `method` is not
         one of the allowed methods, or if `freq_cutoff` is not in
-        (0, 0.5). Also if no window of the signal is free of
-        peaks, see `utils.noise_level`.
+        (0, 0.5). Also if the signal is shorter than 20 samples, or if
+        no window of it is free of peaks, see `utils.noise_level`.
     NoSurvivingRegionError
         Raised when the cutoff is being selected and stage-2 trimming
         leaves no plateau. A subclass of `ValueError`. When

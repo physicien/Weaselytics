@@ -13,7 +13,6 @@ from weaselytics.segmentation import (
     pelt_linear,
     segment_features,
     select_center,
-    sensitivity_dispersion,
     trim_candidates,
     trim_plateaus,
 )
@@ -359,74 +358,70 @@ class TestTrimPlateaus:
         assert kept['surviving'][600] and not cut['surviving'][600]
 
 
-class TestInsensitivityBoundary:
-    """The stiff-side exclusion driven by the baseline-sensitivity curve.
+class TestInstabilityBoundary:
+    """
+    The end of the jumps of the sensitivity curve.
 
-    Its thresholds are not grounded (see `instability_boundary`), so
-    these tests pin the BEHAVIOUR of the rule -- fires only when the
-    fundamental sits in a flailing region, and stops once the
-    oscillations settle -- not the particular values.
+    The grid has 1000 points over 4.7 decades, and the windows 20.
     """
 
-    def _curve(self, flail_lo, flail_hi, amp=1.0, n=1000):
-        """Sensitivity curve that flails between two cutoffs and is quiet
-        elsewhere."""
+    fcut = np.geomspace(1e-5, 0.5, num=1000, endpoint=False)
+    n_used = 1000                          # fundamental at index 425
+    end = 800
+
+    def _curve(self, *parts, floor=0.02, jitter=0.002):
+        """Calm curve with ``(start, stop, level, jumps)`` stretches."""
         rng = np.random.default_rng(3)
-        fcut_range = np.geomspace(1e-5, 0.5, num=n, endpoint=False)
-        sensitivity = np.full(n, 1e-3)
-        band = (fcut_range >= flail_lo) & (fcut_range <= flail_hi)
-        sensitivity[band] = rng.uniform(0, amp, band.sum())
-        return fcut_range, sensitivity
+        curve = floor + rng.uniform(0, jitter, 1000)
+        for a, b, level, jumps in parts:
+            curve[a:b] += level + rng.uniform(0, jumps, b - a)
+        return curve
 
-    def test_fires_when_the_fundamental_is_inside_the_flailing(self):
-        n_used = 1000                      # fundamental at 1e-3
-        fcut_range, sensitivity = self._curve(2e-4, 5e-3)
-        boundary = instability_boundary(fcut_range, sensitivity, n_used)
-        assert boundary is not None
-        # the exclusion reaches past the fundamental, and stops inside
-        # the quiet zone beyond the flailing
-        assert boundary > 1.0 / n_used
-        assert boundary >= 5e-3
+    def _index(self, curve, end=end):
+        boundary = instability_boundary(self.fcut, curve, self.n_used, end)
+        return int(np.argmin(np.abs(self.fcut - boundary)))
 
-    def test_silent_when_the_fundamental_is_in_a_quiet_zone(self):
-        # same flailing band, but a much shorter record puts the
-        # fundamental above it, where the curve is already settled
-        fcut_range, sensitivity = self._curve(1e-4, 5e-4)
-        assert instability_boundary(fcut_range, sensitivity, 100) is None
+    def test_ends_with_the_jumps(self):
+        assert 550 <= self._index(self._curve((350, 550, 0.3, 1.))) < 590
 
-    def test_silent_on_the_flexible_ramp(self):
-        # The flexible side: sensitivity climbs smoothly toward the
-        # collapse instead of scattering. A ramp of realistic height
-        # (the reference signals reach ~0.16) leaves the fundamental
-        # quiet, so no stiff-side exclusion is triggered.
-        fcut_range = np.geomspace(1e-5, 0.5, num=1000, endpoint=False)
-        sensitivity = np.linspace(0, 0.16, 1000)
-        assert instability_boundary(fcut_range, sensitivity, 1000) is None
+    def test_a_calm_start_does_not_stop_it(self):
+        # The fundamental is in a calm stretch, before the jumps.
+        assert 600 <= self._index(self._curve((480, 600, 0.3, 1.))) < 640
 
-    def test_dispersion_is_far_smaller_on_a_ramp_than_on_scatter(self):
-        # Note what this does NOT claim: the dispersion of a window is
-        # the spread of the values in it, so a steep enough ramp does
-        # register (0 -> 50 over the grid gives ~1.05 at fcut 1e-3, well
-        # above the trigger). What separates the two sides in practice
-        # is that the flexible ramp is gentle AND far from the
-        # fundamental, where the rule is evaluated.
-        fcut_range = np.geomspace(1e-5, 0.5, num=1000, endpoint=False)
-        rng = np.random.default_rng(0)
-        amplitude = 1.0
-        d_ramp = sensitivity_dispersion(
-            fcut_range, np.linspace(0, amplitude, 1000))
-        d_scatter = sensitivity_dispersion(
-            fcut_range, rng.uniform(0, amplitude, 1000))
-        # measured separation is a factor of ~4.3 between the ramp's
-        # worst window and the scatter's quietest one
-        assert d_ramp.max() < 0.5 * d_scatter.min()
+    def test_isolated_spikes_after_the_jumps_do_not_move_it(self):
+        curve = self._curve((350, 550, 0.3, 0.2))
+        curve[[700, 703, 706]] += 5.
+        assert 550 <= self._index(curve) < 590
+
+    def test_a_noisy_calm_part_is_kept(self):
+        # Its noise is far above that of the curve past the drop.
+        curve = self._curve((350, 550, 0.5, 2.), jitter=0.2)
+        curve[800:] = 0.02
+        assert 550 <= self._index(curve) < 590
+
+    def test_the_last_climb_is_not_the_bump(self):
+        curve = self._curve((350, 550, 0.3, 0.2))
+        curve[650:800] += np.linspace(0, 2., 150)
+        assert 550 <= self._index(curve) < 590
+
+    def test_jumps_below_the_fundamental_leave_it_there(self):
+        assert self._index(self._curve((200, 400, 0.3, 1.))) == int(
+            np.argmin(np.abs(self.fcut - 1 / self.n_used)))
+
+    def test_none_when_two_windows_do_not_fit(self):
+        assert instability_boundary(
+            self.fcut, self._curve(), self.n_used, 460) is None
+
+    def test_scale_free(self):
+        curve = self._curve((350, 550, 0.3, 1.))
+        assert self._index(curve) == self._index(1e3 * curve)
 
     def test_trim_plateaus_reports_the_extra_cut(self):
         fcut_range, r2, _ = synthetic_curve()
         segments = classify_segments(
             segment_features(fcut_range, r2, pelt_linear(r2)))
         dips = detect_dips(fcut_range, r2)
-        _, sensitivity = self._curve(2e-4, 5e-3)
+        sensitivity = self._curve((200, 550, 0.3, 1.))
         off = trim_plateaus(fcut_range, segments, dips, 1000)
         on = trim_plateaus(fcut_range, segments, dips, 1000,
                            sensitivity=sensitivity)
@@ -439,12 +434,11 @@ class TestInsensitivityBoundary:
 
 
 class TestProtoPlateauFallback:
-    """The dip channel contributes only when the flat channel is empty.
+    """What a proto-plateau adds when a flat region survives.
 
-    `detect_dips` exists to catch the relative flattenings the absolute
-    flat test misses, so it is a fallback rather than a peer: without
-    this, dips found on the descent past the drop survive as a
-    spurious second region.
+    It extends the flat region it overlaps, and is dropped otherwise:
+    dips found on the descent past the drop would survive as a spurious
+    second region. With no flat region, the proto-plateaus are kept.
     """
 
     def _curve_with_flat(self):
@@ -469,6 +463,19 @@ class TestProtoPlateauFallback:
         # the surviving set is exactly the flat channel's
         assert np.array_equal(with_dips['surviving'],
                               flat_only['surviving'])
+
+    def test_an_overlapping_dip_extends_the_flat_region(self):
+        fcut_range, r2, segments = self._curve_with_flat()
+        flat = trim_plateaus(fcut_range, segments, [], 1000)['surviving']
+        last = int(np.flatnonzero(flat)[-1])
+        dip = {'start': last - 30, 'end': last + 60, 'level': 0.7,
+               'floor': 0.0, 'prominence': 0.5}
+        far = self._dip_far_right(fcut_range)
+        masks = trim_plateaus(fcut_range, segments, [dip, *far], 1000)
+        expected = flat.copy()
+        expected[last:last + 60] = True
+        assert np.array_equal(masks['surviving'], expected)
+        assert not (masks['surviving'] & masks['removed']).any()
 
     def test_the_dropped_dip_is_reported_as_removed(self):
         fcut_range, r2, segments = self._curve_with_flat()

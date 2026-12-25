@@ -102,6 +102,33 @@ class _Fit(NamedTuple):
     apex: float
 
 
+def _detrended_windows(s: np.ndarray, width: int) -> np.ndarray:
+    """
+    Cut a curve into windows and remove a straight line from each.
+
+    Parameters
+    ----------
+    s : numpy.ndarray, shape (N,)
+        The curve.
+    width : int
+        Length of a window. The samples left over at the end are not
+        used.
+
+    Returns
+    -------
+    rest : numpy.ndarray, shape (N // width, width)
+        What is left of the curve in each window.
+
+    """
+    n = len(s) // width
+    rest = s[:n * width].reshape(n, width)
+    # Offset removed first: the mean of equal samples is not exact.
+    rest = rest - rest[:, :1]
+    t = np.arange(width) - (width - 1) / 2.
+    slopes = rest @ t / (t @ t)
+    return rest - rest.mean(axis=1, keepdims=True) - np.outer(slopes, t)
+
+
 def _quiet_windows(s: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
     """
     Find the windows free of peaks, and the noise in them.
@@ -138,13 +165,7 @@ def _quiet_windows(s: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
 
     """
     width = max(len(s) // _N_WINDOWS, _MIN_WINDOW)
-    n = len(s) // width
-    rest = s[:n * width].reshape(n, width)
-    # Offset removed first: the mean of equal samples is not exact.
-    rest = rest - rest[:, :1]
-    t = np.arange(width) - (width - 1) / 2.
-    slopes = rest @ t / (t @ t)
-    rest = rest - rest.mean(axis=1, keepdims=True) - np.outer(slopes, t)
+    rest = _detrended_windows(s, width)
     spread = rest.std(axis=1, ddof=1)
     sigma = float(np.percentile(spread, 25))
     keep = spread <= _QUIET_SPREAD * sigma

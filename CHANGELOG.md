@@ -9,6 +9,8 @@
 * A peak is dropped when its region would start within the first 20 samples (#31). At 60 to 180 samples per minute, this is at most the first 20 s, where no real peak is expected.
 * A peak is dropped when the signal on both sides of it reaches the top of the curve fitted to it. This removes bumps of noise where the noise is louder than in the quiet windows, and bumps inside the dip after the injection.
 * The part of the signal used to select the cutoff no longer ends inside the dip after the injection (#31).
+* The cutoffs where the baseline is unstable are found from the bump they make in the sensitivity curve, without fixed limits.
+* A proto-plateau that touches a kept plateau extends it. It was dropped before.
 
 ### Deprecations/Breaking Changes
 

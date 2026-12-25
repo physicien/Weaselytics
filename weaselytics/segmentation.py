@@ -35,6 +35,12 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks, peak_widths
 
+from weaselytics.regions import (
+    _MIN_WINDOW,
+    _N_WINDOWS,
+    _QUIET_SPREAD,
+    _detrended_windows,
+)
 from weaselytics.utils import _rolling_std
 
 # Standard deviation, in grid points, of the Gaussian smoothing of the
@@ -771,97 +777,80 @@ def trim_candidates(fcut_range: np.ndarray, segments: list[dict],
     return candidates
 
 
-def sensitivity_dispersion(fcut_range: np.ndarray, sensitivity: np.ndarray,
-                         win_dec: float = 0.2) -> np.ndarray:
+def _mask_runs(mask: np.ndarray) -> list[tuple[int, int]]:
     """
-    Local dispersion of the baseline-sensitivity curve.
-
-    The interquartile range of `sensitivity` inside a sliding window of
-    `win_dec` decades of cutoff frequency.
-
-    Where the fit is undetermined the baseline swings between adjacent
-    cutoffs, so the sensitivity values scatter. Dispersion distinguishes
-    that from a baseline moving steadily, which is what happens on the
-    flexible side approaching the collapse: there the values are high but
-    tightly ordered. A quantile range keeps the excursions at the level
-    they belong to, where a standard deviation or a smoothing kernel
-    would spread them into their neighbours.
+    Contiguous runs of a boolean mask.
 
     Parameters
     ----------
-    fcut_range : array-like, shape (N,)
-        The (geometrically spaced) cutoff frequencies.
-    sensitivity : array-like, shape (N,)
-        The baseline-sensitivity curve (``baseline._sensitivity_curve``).
-    win_dec : float, optional
-        Width of the window, in decades of cutoff frequency. Default is
-        0.2.
+    mask : array-like, shape (N,), dtype bool
+        The mask.
 
     Returns
     -------
-    dispersion : numpy.ndarray, shape (N,)
-        The windowed interquartile range of `sensitivity`.
-
-    Notes
-    -----
-    `win_dec` is converted through the grid's own points per decade, so
-    the window covers the same stretch of the cutoff axis whatever the
-    sweep density. The width is forced odd and to at least five points.
-
-    **An interquartile range cannot see a small number of large
-    excursions.** A quarter of the window may be arbitrary without
-    moving it, which is what makes it robust to a steadily moving
-    baseline, and also what makes it blind to a handful of isolated
-    swings. If the instability being looked for is sparse rather than
-    sustained, this statistic will not report it.
-
-    The two ends are padded by repeating the edge value, so the
-    dispersion is damped over the first and last half-window.
+    runs : list of tuple of int
+        Start and stop of each run, sorted.
 
     """
-    per_dec = (len(fcut_range) - 1) / np.log10(fcut_range[-1] / fcut_range[0])
-    width = max(5, int(round(win_dec * per_dec)) | 1)
-    half = width // 2
-    padded = np.pad(np.asarray(sensitivity, dtype=float), half, mode='edge')
-    windows = np.lib.stride_tricks.sliding_window_view(padded, width)
-    q75, q25 = np.percentile(windows, [75, 25], axis=-1)
-    return q75 - q25
+    edges = np.flatnonzero(np.diff(np.r_[False, mask, False].astype(int)))
+    return [(int(a), int(b)) for a, b in edges.reshape(-1, 2)]
+
+
+def _last_detected(fcut_range: np.ndarray, segments: list[dict],
+                   dips: list[dict], n_used: int, c1: float,
+                   drop_level: float) -> int:
+    """
+    Grid index at which the last detected region ends.
+
+    The regions past the drop and past the collapse floor are left out.
+
+    Parameters
+    ----------
+    fcut_range, segments, dips, n_used, c1, drop_level
+        As in `trim_plateaus`.
+
+    Returns
+    -------
+    end : int
+        Index after the last point of the region, or the collapse floor
+        when there is no such region.
+
+    """
+    floor = min(collapse_floor(segments), len(fcut_range))
+    flat = np.flatnonzero(trim_candidates(
+        fcut_range, segments, n_used, c1=c1, exclude_past_drop=True,
+        drop_level=drop_level))
+    ends = [d['end'] for d in dips
+            if d['level'] >= drop_level and d['end'] <= floor]
+    if len(flat):
+        ends.append(int(flat[-1]) + 1)
+    return max(ends, default=floor)
 
 
 def instability_boundary(fcut_range: np.ndarray, sensitivity: np.ndarray,
-                         n_used: int, trigger: float = 0.10,
-                         settled: float = 0.05,
-                         win_dec: float = 0.2) -> float | None:
+                         n_used: int, end: int) -> float | None:
     """
     Cutoff frequency up to which the fit is undetermined, or None.
 
-    When the signal's fundamental falls inside a region where the
-    baseline is flailing, that region is unusable up to the point where
-    the oscillations become small again. The test is made at the
-    fundamental itself, so it is local to the signal and needs no prior
-    classification of the curve.
+    At low cutoffs the data cannot fix the baseline, which swings from
+    one cutoff to the next. The sensitivity curve then has a bump, with
+    large jumps on it, and calms down after it.
+    ``trim_candidates`` clips below the fundamental; the bump often
+    reaches above it, and this extends the exclusion to its end.
 
-    ``trim_candidates`` already clips below the fundamental, where the
-    data cannot constrain the baseline at all. This extends the exclusion
-    upward, over frequencies the clip cannot reach.
+    The curve is cut into windows, as `weaselytics.regions` does with a
+    signal. The level of a window is its median, and its spread the
+    standard deviation around a straight line. The search goes from the
+    start of the sweep to `end`:
 
-    Warnings
-    --------
-    `trigger` and `settled` are **not grounded**. They are amplitudes of
-    the sensitivity curve, which is dimensionless (rms baseline change as
-    a fraction of the signal range, per decade), so they read as
-    statements about tolerable baseline movement, but no source fixes
-    where that tolerance lies. They were adopted provisionally from a
-    review of a signal collection. `settled` is the sensitive one,
-    setting how far the exclusion reaches; `trigger` only changes how
-    many signals it touches. See GitHub issue #20.
-
-    This exclusion is also the least reproducible stage of the chain
-    across library versions, because it reads the sensitivity curve at
-    low cutoff where the fit is ill-conditioned.
-
-    Because the test is an interquartile range, it answers to sustained
-    scatter and not to isolated swings; see `sensitivity_dispersion`.
+    1. the last climb of the level is left out, since the baseline also
+       moves faster just before the collapse;
+    2. the top of the bump is the window of highest level in what is
+       left;
+    3. the boundary is the start of the first quiet window from there
+       on. A window is quiet when its spread is at most
+       ``regions._QUIET_SPREAD`` times the lower quartile of the spreads
+       between the fundamental and `end`.
 
     Parameters
     ----------
@@ -872,38 +861,62 @@ def instability_boundary(fcut_range: np.ndarray, sensitivity: np.ndarray,
     n_used : int
         Number of signal points used for the autocorrelation sweep; its
         reciprocal is the fundamental.
-    trigger : float, optional
-        Dispersion at the fundamental above which the fit counts as
-        flailing there. Default is 0.10.
-    settled : float, optional
-        Dispersion below which the oscillations count as small enough.
-        Default is 0.05.
-    win_dec : float, optional
-        Window of ``sensitivity_dispersion``, in decades. Default is 0.2.
+    end : int
+        Grid index at which the search stops, the end of the last
+        detected region. On the drop of r2 that follows it the curve is
+        smooth, and the windows before it would not count as quiet.
 
     Returns
     -------
     boundary : float or None
-        The cutoff frequency up to which the fit is undetermined, or
-        None when the fundamental is not inside a flailing region.
+        The cutoff frequency up to which the fit is undetermined, at
+        least the fundamental. None when fewer than two windows fit
+        between the fundamental and `end`.
+
+    Warnings
+    --------
+    The number of windows, their shortest length, the quartile and the
+    factor are those of `weaselytics.regions`, chosen for chromatograms.
+    No source gives them for a sensitivity curve. On synthetic signals
+    the quartile is the one that matters: a lower one cuts too far, a
+    higher one keeps part of the jumps.
+
+    Notes
+    -----
+    Fails when the calm part has a noisier stretch that holds the best
+    cutoff: the first quiet window is then after it. Also fails when the
+    level is higher near `end` than on the bump without being its last
+    climb: the search then starts too late.
 
     """
-    dispersion = sensitivity_dispersion(fcut_range, sensitivity,
-                                        win_dec=win_dec)
-    fundamental = 1.0 / n_used
-    start = int(np.argmin(np.abs(fcut_range - fundamental)))
-    if dispersion[start] <= trigger:
+    fcut_range = np.asarray(fcut_range, dtype=float)
+    start = int(np.argmin(np.abs(fcut_range - 1.0 / n_used)))
+    width = max((end - start) // _N_WINDOWS, _MIN_WINDOW)
+    if end - start < 2 * width:
         return None
-    end = start
-    while end < len(fcut_range) and dispersion[end] >= settled:
-        end += 1
-    return float(fcut_range[min(end, len(fcut_range) - 1)])
+    # The windows are aligned on the fundamental, and cover the sweep
+    # below it too: the top of the bump may be there.
+    below = start // width
+    first = start - below * width
+    curve = np.asarray(sensitivity, dtype=float)[first:end]
+    n = len(curve) // width
+    level = np.median(curve[:n * width].reshape(n, width), axis=1)
+    spread = _detrended_windows(curve, width).std(axis=1, ddof=1)
+    quiet = spread <= _QUIET_SPREAD * np.percentile(spread[below:], 25)
+
+    last = n - 1
+    while last > 0 and level[last - 1] < level[last]:
+        last -= 1
+    top = int(np.argmax(level[:last + 1]))
+    after = np.flatnonzero(quiet[top:])
+    k = top + after[0] if len(after) else below + np.argmax(quiet[below:])
+    return float(fcut_range[max(first + int(k) * width, start)])
 
 
 def _trim_masks(fcut_range: np.ndarray, segments: list[dict],
                 dips: list[dict], n_used: int, exclude_past_drop: bool,
                 c1: float, drop_level: float,
-                sensitivity: np.ndarray | None) -> dict[str, np.ndarray]:
+                boundary: float | None) -> dict[str, np.ndarray]:
     """
     Apply the stage-1 exclusions to a given detected selection.
 
@@ -929,9 +942,9 @@ def _trim_masks(fcut_range: np.ndarray, segments: list[dict],
     drop_level : float
         Level of the total drop below which a plateau is past the
         collapse, in [0, 1].
-    sensitivity : array-like, shape (N,), or None
-        The baseline-sensitivity curve; None disables the instability
-        exclusion.
+    boundary : float or None
+        Cutoff frequency up to which the fit is undetermined, from
+        `instability_boundary`; None disables the instability exclusion.
 
     Returns
     -------
@@ -963,12 +976,6 @@ def _trim_masks(fcut_range: np.ndarray, segments: list[dict],
                               bridge=False, exclude_past_drop=False)
     trimmed_12 = flat_12 | (cp_dips & sub_fund)
     removed = union & ~trimmed_12
-
-    # Stiff-side instability boundary. Independent of the collapse
-    # exclusion, so it is computed once and reused by both branches
-    # below.
-    boundary = (None if sensitivity is None
-                else instability_boundary(fcut_range, sensitivity, n_used))
 
     def _with_past_drop(active: bool) -> tuple[np.ndarray, np.ndarray,
                                               np.ndarray]:
@@ -1033,13 +1040,14 @@ def trim_plateaus(fcut_range: np.ndarray, segments: list[dict],
       removed; see `trim_candidates`;
     - the stiff-side instability exclusion, when `sensitivity` is given.
 
-    The proto-plateaus are a **fallback**: the flat channel is run
-    through the identical chain on its own, and the dips contribute only
-    where it leaves nothing. Unioned unconditionally they also fire on
-    the descent past the drop, where an easing of the slope is a
-    local minimum of the rolling standard deviation while still an order
-    of magnitude steeper than a plateau. The rule keeps the dips only
-    for signals with no flat region, and drops them everywhere else.
+    The flat channel is run through the identical chain on its own. When
+    it leaves something, a proto-plateau is kept only if it overlaps or
+    touches what is left: the two are then one region, whose end the flat test
+    cut short. The other proto-plateaus are dropped. They also fire on
+    the descent past the drop, where an easing of the slope is a local
+    minimum of the rolling standard deviation while still an order of
+    magnitude steeper than a plateau. When the flat channel leaves
+    nothing, every proto-plateau that passes the exclusions is kept.
 
     Applying the past-drop exclusion never leaves the caller with nothing:
     if it would empty the surviving set, the set without it is used
@@ -1071,46 +1079,51 @@ def trim_plateaus(fcut_range: np.ndarray, segments: list[dict],
     sensitivity : array-like, shape (N,), optional
         The baseline-sensitivity curve. When given, the stiff-side
         instability exclusion of ``instability_boundary`` is applied on
-        top of the others; its thresholds are not grounded. Default is
-        None, which disables that exclusion.
+        top of the others. Default is None, which disables that
+        exclusion.
 
     Returns
     -------
     masks : dict of numpy.ndarray, dtype bool
         ``surviving``, the regions surviving every applied exclusion;
         ``removed``, the detected regions cut by the sub-fundamental
-        clip, together with the proto-plateaus the fallback rule dropped
-        as unnecessary; ``snr_removed``, the extra cut by the collapse
+        clip, together with the proto-plateaus dropped because a flat
+        region is enough; ``snr_removed``, the extra cut by the collapse
         exclusion; and ``instab_removed``, the extra cut by the
         instability exclusion, all False when `sensitivity` is None.
 
     """
+    boundary = None
+    if sensitivity is not None:
+        end = _last_detected(fcut_range, segments, dips, n_used, c1,
+                             drop_level)
+        boundary = instability_boundary(fcut_range, sensitivity, n_used,
+                                        end)
     masks = _trim_masks(fcut_range, segments, dips, n_used,
-                        exclude_past_drop, c1, drop_level, sensitivity)
+                        exclude_past_drop, c1, drop_level, boundary)
     if not dips:
         return masks
-    # The dips are only wanted when the flat channel, put through the
-    # same exclusions, has nothing left to offer.
     flat_only = _trim_masks(fcut_range, segments, [], n_used,
-                            exclude_past_drop, c1, drop_level,
-                            sensitivity)
+                            exclude_past_drop, c1, drop_level, boundary)
     if not flat_only['surviving'].any():
         return masks
 
-    # The flat channel suffices, so the surviving set is its own. The
-    # removal masks, however, must still account for the WHOLE detected
-    # selection: `flat_only` was computed without the dips, so on its
-    # own it leaves the dip basins in no mask at all and they would be
-    # drawn nowhere on the diagnostic. Attribute every detected point
-    # that does not survive, whatever removed it.
+    surviving = flat_only['surviving'].copy()
+    for a, b in _mask_runs(masks['surviving']):
+        if flat_only['surviving'][a:b].any():
+            surviving[a:b] = True
+    # The removal masks must account for the WHOLE detected selection:
+    # `flat_only` was computed without the dips, so on its own it leaves
+    # the dip basins in no mask at all and they would be drawn nowhere
+    # on the diagnostic. Attribute every detected point that does not
+    # survive, whatever removed it.
     cp_flat = np.zeros(len(fcut_range), dtype=bool)
     for seg in segments:
         if seg['flat']:
             cp_flat[seg['start']:seg['end']] = True
     detected = cp_flat | dips_to_mask(fcut_range, dips)
-    surviving = flat_only['surviving']
-    snr_removed = flat_only['snr_removed']
-    instab_removed = flat_only['instab_removed']
+    snr_removed = flat_only['snr_removed'] & ~surviving
+    instab_removed = flat_only['instab_removed'] & ~surviving
     removed = detected & ~surviving & ~snr_removed & ~instab_removed
     return {'surviving': surviving, 'removed': removed,
             'snr_removed': snr_removed, 'instab_removed': instab_removed}

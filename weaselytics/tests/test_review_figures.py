@@ -32,6 +32,12 @@ def _load(name):
 regions = _load("plot_regions")
 noise = _load("noise_windows")
 synth = _load("synth_dataset")
+# synth_figs imports synth_diag, which sits beside it.
+sys.path.insert(0, str(_TOOLS))
+try:
+    figs = _load("synth_figs")
+finally:
+    sys.path.remove(str(_TOOLS))
 
 _GAUSSIAN = dict(synth.DEFAULT_SHAPES, model='gaussian')
 _PLATE = dict(synth.DEFAULT_LAYOUT, plate_model=True)
@@ -124,6 +130,68 @@ class TestNoise:
         sig[25] = 3.
         assert noise.on_peak(sig, 1., 3, 20).tolist() == [False, True,
                                                          False]
+
+
+class TestCutoffLabels:
+    def test_on_the_left_when_there_is_room(self):
+        assert figs._label_sides([100, 200], [0, 100, 200, 300], 10) == [
+            'left', 'left']
+
+    def test_the_other_side_when_a_line_is_in_the_way(self):
+        assert figs._label_sides([100, 107], [0, 100, 107, 300], 10) == [
+            'left', 'right']
+        assert figs._label_sides([107, 100], [0, 100, 107, 300], 10) == [
+            'right', 'left']
+
+    def test_a_label_already_placed_is_in_the_way(self):
+        # A line at 95 sends the first label to the right of 100, into
+        # the gap where the second one would have fitted alone.
+        assert figs._label_sides([100, 115], [0, 95, 100, 115, 300],
+                                 10) == ['right', 'right']
+
+    def test_the_widest_side_when_neither_has_room(self):
+        assert figs._label_sides([100], [96, 100, 107], 10) == ['right']
+        assert figs._label_sides([100], [93, 100, 104], 10) == ['left']
+
+    @pytest.mark.parametrize('best, kept, selected', [
+        (3e-2, 2.8e-2, 1e-2), (2.8e-2, 3e-2, 1e-2), (2e-2, 1e-3, 5e-3),
+        (3e-2, 1.1e-2, 1e-2)])
+    def test_no_label_touches_a_line_or_the_other_label(
+            self, best, kept, selected):
+        fig, ax = figs.plt.subplots()
+        ax.semilogx([1e-5, 0.5], [0, 1])
+        ax.axvline(selected)
+        figs._mark_cutoffs([ax], [(best, 'g', '--', 'true optimum'),
+                                  (kept, 'y', '-.', 'best in the kept '
+                                                    'region')], selected)
+        r = fig.canvas.get_renderer()
+        boxes = [t.get_window_extent(r) for t in ax.texts]
+        assert len(boxes) == 2
+        assert not boxes[0].overlaps(boxes[1])
+        for fc in (best, kept, selected):
+            px = ax.transData.transform((fc, 0))[0]
+            assert not any(b.x0 < px < b.x1 for b in boxes)
+        figs.plt.close(fig)
+
+    def test_one_label_when_the_two_cutoffs_are_the_same(self):
+        fig, ax = figs.plt.subplots()
+        ax.semilogx([1e-5, 0.5], [0, 1])
+        figs._mark_cutoffs([ax], [(1e-2, 'g', '--', 'true optimum'),
+                                  (1e-2, 'y', '-.', 'kept')], np.nan)
+        assert [t.get_text() for t in ax.texts] == ['true optimum 1.000e-02']
+        figs.plt.close(fig)
+
+
+class TestLossLine:
+    def test_the_region_and_the_pick(self):
+        b = np.zeros(50)
+        assert figs._loss_line(b, b + 1., b + 1.5, b + 3.5, 0.5) == (
+            'lost by the region: 0.5000 (1.0 sigma) | '
+            'lost by the pick: 2.0000 (4.0 sigma)')
+
+    def test_empty_when_a_baseline_is_missing(self):
+        b = np.zeros(50)
+        assert figs._loss_line(b, b, None, None, 0.5) == ''
 
 
 class TestCommandLine:

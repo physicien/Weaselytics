@@ -6,14 +6,18 @@ Two figures for every signal:
 
 ``r2_plots/<stem>_r2.png``
     The production autocorrelation figure of ``plot.r2_plots``, with the
-    true optimum added as a green dashed line across every panel.
+    true optimum added as a green dashed line across every panel, and
+    the best cutoff in the kept region as a gold one.
 
 ``images/<stem>.png``
     The chromatogram with the known baseline, the baseline the pipeline
-    selected, and the baseline at the true optimum, over the
-    corresponding corrected traces and the baseline error of each. When
-    the selection raises, the selected baseline is absent and the figure
-    says so; the true optimum is still drawn.
+    selected, the baseline at the best cutoff in the kept region, and
+    the baseline at the true optimum, over the corresponding corrected
+    traces and the baseline error of each. The title gives the error
+    lost by the region (gold against green) and by the pick (red against
+    gold). When the selection raises, the selected baseline is absent
+    and the figure says so; the true optimum is still drawn. The gold
+    curve needs a surviving region and a diagnostic file.
 
 Both are rebuilt from ``<stem>__diag.npz`` in the diagnostics directory
 and from the r2 cache, by default ``DATASET/diag`` and
@@ -47,8 +51,9 @@ matplotlib.use('Agg')
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from matplotlib.patheffects import withStroke  # noqa: E402
 from pybaselines import Baseline  # noqa: E402
-from synth_diag import error_curve, true_optimum  # noqa: E402
+from synth_diag import best_kept, error_curve, true_optimum  # noqa: E402
 
 from weaselytics.baseline import (  # noqa: E402
     _custom_beads,
@@ -74,9 +79,11 @@ from weaselytics.segmentation import (  # noqa: E402
 STRIDE = 4
 _TRUE = 'tab:green'
 _SEL = 'tab:red'
+_KEPT = '#E0A000'
 # Drawing style per curve, so curves that coincide stay visible. The
 # true optimum is wide and solid at the back, the selection thin on top.
 _BEST_STYLE = dict(ls='-', lw=4.0, alpha=.45, zorder=1)
+_KEPT_STYLE = dict(ls='-.', lw=1.8, zorder=3.5)
 _SEL_STYLE = dict(ls='--', lw=1.4, zorder=4)
 # Height of `plot.r2_plots`, 9.6 in at 100 dpi, so the chromatogram
 # beside it in the merged figure is as tall as it.
@@ -134,8 +141,100 @@ def _curve(stem, path, diag_dir, cache_dir, x, s, b_true, regions,
     return fcut_range, r2_val, sens, len(z), fc_best
 
 
+def _label_sides(labelled, obstacles, width):
+    """
+    Side of its line on which each vertical label is written.
+
+    A label goes on the left. When a line, an edge of the panel or a
+    label already placed is closer than its width there, it goes on the
+    right if the right has more room.
+
+    When neither side is wide enough the label still overlaps something.
+
+    Parameters
+    ----------
+    labelled : sequence of float
+        Positions of the lines to label, in pixels.
+    obstacles : sequence of float
+        Positions of every line and of the panel edges, in pixels.
+    width : float
+        Width of a label, in pixels.
+
+    Returns
+    -------
+    sides : list of {'left', 'right'}
+        One side per labelled line.
+
+    """
+    taken, sides = list(obstacles), []
+    for x in labelled:
+        left = min((x - o for o in taken if o < x), default=np.inf)
+        right = min((o - x for o in taken if o > x), default=np.inf)
+        side = 'left' if left >= width or left >= right else 'right'
+        sides.append(side)
+        taken.append(x - width if side == 'left' else x + width)
+    return sides
+
+
+def _mark_cutoffs(axes, cutoffs, selected):
+    """Draw a line at each cutoff on every panel, labelled on the top."""
+    top = axes[0]
+    for fc, color, ls, _ in cutoffs:
+        for axis in axes:
+            axis.axvline(x=fc, c=color, ls=ls, lw=1.6, zorder=5)
+    # Two cutoffs on the same grid point share the first label.
+    named = list({fc: (fc, color, label)
+                  for fc, color, _, label in reversed(cutoffs)}.values())
+    texts = [top.annotate(f'{label} {fc:.3e}', xy=(fc, 0.06),
+                          xycoords=('data', 'axes fraction'),
+                          xytext=(-2, 0), textcoords='offset points',
+                          color=color, fontsize=8, rotation=90,
+                          ha='right', va='bottom', zorder=6,
+                          path_effects=[withStroke(linewidth=2.5,
+                                                   foreground='white')])
+             for fc, color, label in named]
+    if not texts:
+        return
+    renderer = top.figure.canvas.get_renderer()
+    pad = 2 * top.figure.dpi / 72
+    width = pad + max(t.get_window_extent(renderer).width for t in texts)
+
+    def _px(fc):
+        """Horizontal position of a cutoff, in pixels."""
+        return float(top.transData.transform((fc, 0.))[0])
+
+    lines = [_px(fc) for fc, *_ in cutoffs]
+    if np.isfinite(selected):
+        lines.append(_px(selected))
+    box = top.get_window_extent(renderer)
+    sides = _label_sides([_px(fc) for fc, *_ in named],
+                         [*lines, box.x0, box.x1], width)
+    for text, side in zip(texts, sides):
+        if side == 'right':
+            text.set_ha('left')
+            text.set_position((2, 0))
+
+
+def _loss_line(b_true, bl_best, bl_kept, bl_sel, sigma):
+    """Title line of the error lost by the region and by the pick."""
+    if bl_best is None or bl_kept is None or bl_sel is None:
+        return ''
+    best, kept, sel = (float(np.sqrt(np.mean((bl - b_true) ** 2)))
+                       for bl in (bl_best, bl_kept, bl_sel))
+
+    def _loss(v):
+        """One loss, with its size in units of the noise."""
+        if np.isfinite(sigma) and sigma > 0:
+            return f'{v:.4f} ({v / sigma:.1f} sigma)'
+        return f'{v:.4f}'
+
+    return (f'lost by the region: {_loss(kept - best)} | '
+            f'lost by the pick: {_loss(sel - kept)}')
+
+
 def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
-                  stem, out_dir, stats, sigma, sig_true=None):
+                  stem, out_dir, stats, sigma, sig_true=None,
+                  bl_kept=None, fc_kept=np.nan):
     """Signal with the known, selected and best-achievable baselines."""
     fig, ax = plt.subplots(3, 1, figsize=(11, _R2_HEIGHT_PX / _DPI),
                            sharex=True)
@@ -145,6 +244,9 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
     if bl_best is not None:
         ax[0].plot(x, bl_best, color=_TRUE, **_BEST_STYLE,
                    label=f'at the true optimum {fc_best:.3e}')
+    if bl_kept is not None:
+        ax[0].plot(x, bl_kept, color=_KEPT, **_KEPT_STYLE,
+                   label=f'best in the kept region {fc_kept:.3e}')
     if bl_sel is not None:
         ax[0].plot(x, bl_sel, color=_SEL, **_SEL_STYLE,
                    label=f'as selected {fcut:.3e}')
@@ -208,14 +310,19 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
             out += f' | area {area:+.2f}%'
         return out
 
-    ax[0].set_title(f'{stem}\n{_line("green", "t", bl_best)}\n'
-                    f'{_line("red", "s", bl_sel)}', fontsize=8.5)
+    title = (f'{stem}\n{_line("green", "t", bl_best)}\n'
+             f'{_line("red", "s", bl_sel)}')
+    lost = _loss_line(b_true, bl_best, bl_kept, bl_sel, sigma)
+    ax[0].set_title(f'{title}\n{lost}' if lost else title, fontsize=8.5)
 
     ax[1].plot(x, s - b_true, lw=1.2, color='tab:blue', zorder=3,
                label='corrected with the true baseline')
     if bl_best is not None:
         ax[1].plot(x, s - bl_best, color=_TRUE, **_BEST_STYLE,
                    label='corrected at the true optimum')
+    if bl_kept is not None:
+        ax[1].plot(x, s - bl_kept, color=_KEPT, **_KEPT_STYLE,
+                   label='corrected at the best in the kept region')
     if bl_sel is not None:
         ax[1].plot(x, s - bl_sel, color=_SEL, **_SEL_STYLE,
                    label='corrected as selected')
@@ -233,6 +340,9 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
     if bl_best is not None:
         ax[2].plot(x, bl_best - b_true, color=_TRUE, **_BEST_STYLE,
                    label='at the true optimum')
+    if bl_kept is not None:
+        ax[2].plot(x, bl_kept - b_true, color=_KEPT, **_KEPT_STYLE,
+                   label='at the best in the kept region')
     if bl_sel is not None:
         ax[2].plot(x, bl_sel - b_true, color=_SEL, **_SEL_STYLE,
                    label='as selected')
@@ -274,21 +384,25 @@ def one(job):
                  else float(r2_val[int(np.argmin(
                      np.abs(fcut_range - selected)))]))
 
+        fc_kept = np.nan
+        npz = os.path.join(diag_dir, f'{stem}__diag.npz')
+        if os.path.isfile(npz):
+            with np.load(npz) as d:
+                if {'fcuts', 'err'} <= set(d.files):
+                    fc_kept, _ = best_kept(fcut_range, trim['surviving'],
+                                           d['fcuts'], d['err'], n_used)
+
         real_savefig = plt.savefig
 
         def savefig(*a, **k):
             """
-            Mark the true optimum on every panel, then save as
-            production does.
+            Mark the true optimum and the best cutoff in the kept region
+            on every panel, then save as production does.
             """
-            if np.isfinite(fc_best):
-                for axis in plt.gcf().axes:
-                    axis.axvline(x=fc_best, c=_TRUE, ls=(0, (6, 3)), lw=1.6,
-                                 zorder=5)
-                plt.gcf().axes[0].annotate(
-                    f'true optimum {fc_best:.3e}', xy=(fc_best, 0.06),
-                    xycoords=('data', 'axes fraction'), color=_TRUE,
-                    fontsize=8, rotation=90, ha='right', va='bottom')
+            _mark_cutoffs(plt.gcf().axes, [c for c in (
+                (fc_best, _TRUE, (0, (6, 3)), 'true optimum'),
+                (fc_kept, _KEPT, '-.', 'best in the kept region'))
+                if np.isfinite(c[0])], selected)
             return real_savefig(*a, **k)
 
         plt.savefig = savefig
@@ -314,7 +428,9 @@ def one(job):
                       _beads_at(x, s, selected, regions, sampling, plen),
                       _beads_at(x, s, fc_best, regions, sampling, plen),
                       selected, fc_best, scut, stem, out_dir, stats,
-                      float(np.std(truth['noise'])), truth['signal'])
+                      float(np.std(truth['noise'])), truth['signal'],
+                      _beads_at(x, s, fc_kept, regions, sampling, plen),
+                      fc_kept)
         return stem, (fcut is None), ''
     except Exception as exc:
         return stem, None, repr(exc)

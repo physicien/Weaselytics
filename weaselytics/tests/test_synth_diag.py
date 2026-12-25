@@ -145,6 +145,47 @@ def _floor_curve():
     return fcut, r2
 
 
+class TestBestKept:
+    """The smallest error the kept regions still allow."""
+
+    def _case(self, *runs):
+        fr = np.geomspace(1e-3, 0.5, 200, endpoint=False)
+        mask = np.zeros(200, dtype=bool)
+        for lo, hi in runs:
+            mask[lo:hi] = True
+        fcuts = fr[::4]
+        # One smooth minimum, at index 120 of the fine grid.
+        return fr, mask, fcuts, 1. + np.log10(fcuts / fr[120]) ** 2
+
+    def test_the_optimum_itself_when_it_was_kept(self):
+        fr, mask, fcuts, err = self._case((100, 140))
+        best = diag.true_optimum(fcuts, err, 1000)
+        assert diag.best_kept(fr, mask, fcuts, err, 1000) == best
+        assert best == (fr[120], 1.)
+
+    def test_the_edge_nearest_to_an_optimum_that_was_removed(self):
+        fr, mask, fcuts, err = self._case((40, 101))
+        fc, e = diag.best_kept(fr, mask, fcuts, err, 1000)
+        assert fc == fr[100]
+        assert e == err[25] > 1.
+
+    def test_every_kept_region_is_searched(self):
+        fr, mask, fcuts, err = self._case((112, 117), (160, 180))
+        assert diag.best_kept(fr, mask, fcuts, err, 1000)[0] == fr[116]
+
+    def test_nothing_kept_gives_nan(self):
+        fr, mask, fcuts, err = self._case()
+        assert np.isnan(diag.best_kept(fr, mask, fcuts, err, 1000)).all()
+
+    def test_failed_fits_and_the_fundamental_are_respected(self):
+        fr, mask, fcuts, err = self._case((0, 200))
+        err[30] = np.nan
+        fc, _ = diag.best_kept(fr, mask, fcuts, err, 1000)
+        assert fc in (fr[116], fr[124])
+        fc, _ = diag.best_kept(fr, mask, fcuts, err, 1. / fr[150])
+        assert fc == fr[152]
+
+
 class TestFloorCutoff:
     """The floor cutoff is where production's rebound clip starts."""
 
@@ -366,7 +407,8 @@ class TestNoiseScaledMetrics:
 
     def test_fields_are_declared(self):
         for name in ('noise_sigma', 'target_noise', 'excess_noise',
-                     'excess_noise_off'):
+                     'excess_noise_off', 'fc_kept', 'e_kept',
+                     'region_loss_noise', 'pick_loss_noise'):
             assert name in diag.SUMMARY_FIELDS, name
 
 
@@ -458,6 +500,48 @@ class TestErrorCurveReuse:
         with np.load(tmp_path / 's__diag.npz') as d:
             assert str(d['err_key']) == diag._err_key(y, x, b, fr[::4])
 
+    def test_the_two_losses_add_up_to_the_excess(self, tmp_path,
+                                                 monkeypatch):
+        # The kept region stops short of the optimum and the selected
+        # cutoff sits at its stiff end, so both steps lose something.
+        x, y, b = self._case()
+        fr = np.geomspace(1e-5, 0.5, 1000, endpoint=False)
+        none = np.zeros(1000, dtype=bool)
+        kept = none.copy()
+        kept[600:701] = True
+        pd_stub = {'fcut_range': fr,
+                   'r2_val': 0.5 + 0.4 * np.tanh(np.log10(fr) + 2.5),
+                   'sensitivity_val': np.ones(1000), 'n_used': 600,
+                   'cp_surviving': kept, 'cp_removed': ~kept,
+                   'cp_snr_removed': none, 'cp_instab_removed': none,
+                   'cp_dips': none, 'cp_flat': kept}
+
+        class Parsed:
+            def __init__(self, path):
+                self.data = (x, y)
+
+        monkeypatch.setattr(diag, 'ParsedData', Parsed)
+        monkeypatch.setattr(diag, 'auto_beads', lambda *a, **k: None)
+        monkeypatch.setattr(diag, '_fcutoff',
+                            lambda *a, **k: (fr[600], pd_stub))
+        monkeypatch.setattr(
+            diag, 'error_curve',
+            lambda xx, s, bb, f: 1. + np.log10(f / fr[800]) ** 2)
+        monkeypatch.setattr(diag, '_err_stats', lambda *a: {
+            'rms': 0., 'peak': 0., 'snr_db': 0., 'area_pct': 0.})
+        noise = np.random.default_rng(1).normal(0., 0.01, len(y))
+        np.savez(tmp_path / 's__truth.npz', baseline=b, noise=noise,
+                 signal=np.zeros(len(y)))
+        row = diag.diag_one('s', str(tmp_path), str(tmp_path),
+                            str(tmp_path), str(tmp_path), 1, 4)
+        assert row['fc_best'] == fr[800]
+        assert row['fc_kept'] == fr[700]
+        assert row['region_loss_noise'] == pytest.approx(
+            np.log10(fr[700] / fr[800]) ** 2 / np.std(noise))
+        assert row['pick_loss_noise'] > 0
+        assert (row['region_loss_noise'] + row['pick_loss_noise']
+                == pytest.approx(row['excess_noise']))
+
     def test_a_signal_with_no_surviving_plateau_is_still_scored(
             self, tmp_path, monkeypatch):
         # No cutoff is selected, but the exception carries the masks, so
@@ -501,7 +585,9 @@ class TestErrorCurveReuse:
                             str(tmp_path), str(tmp_path), 1, 4)
         assert row['consistent']
         for name in ('fcut_selected', 'r2_at_selected', 'e_at_selected',
-                     'excess_noise', 'selected_rms_noise', 'rel_pos'):
+                     'excess_noise', 'selected_rms_noise', 'rel_pos',
+                     'fc_kept', 'e_kept', 'region_loss_noise',
+                     'pick_loss_noise'):
             assert np.isnan(row[name]), name
         assert np.isfinite(row['fc_best'])
         assert np.isfinite(row['target_noise'])

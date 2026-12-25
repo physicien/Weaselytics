@@ -30,7 +30,17 @@ Accuracy is also reported in units of the record's noise:
     signal describes the benchmark rather than the method.
 
 ``excess_noise = (e_at_selected - e_min) / sigma``
-    What the selection costs over that best fit.
+    What the selection costs over that best fit. It is the sum of the
+    next two.
+
+``region_loss_noise = (e_kept - e_min) / sigma``
+    The part lost when the regions are kept or removed. ``e_kept`` is
+    the smallest error of the surviving cutoffs (see `best_kept`).
+
+``pick_loss_noise = (e_at_selected - e_kept) / sigma``
+    The part lost when one cutoff is picked among the surviving ones.
+    Slightly negative when the selected cutoff falls between two points
+    of the error-curve grid and beats both.
 
 No source uses the noise units, and they mislead when the signal towers
 over the noise. ``sigma`` is the generator's own noise array, so these
@@ -91,6 +101,7 @@ SUMMARY_FIELDS = [
     'target_rms_noise', 'target_max_noise',
     'selected_rms_noise', 'selected_max_noise',
     'target_noise', 'excess_noise',
+    'fc_kept', 'e_kept', 'region_loss_noise', 'pick_loss_noise',
     'fcut_selected', 'e_at_selected',
     'fcut_selected_off', 'e_at_selected_off', 'excess_noise_off',
     'in_surviving', 'in_candidates',
@@ -231,6 +242,47 @@ def true_optimum(fcuts: np.ndarray, err: np.ndarray,
         return float('nan'), float('nan')
     k = int(np.flatnonzero(ok)[np.argmin(err[ok])])
     return float(fcuts[k]), float(err[k])
+
+
+def best_kept(fcut_range: np.ndarray, surviving: np.ndarray,
+              fcuts: np.ndarray, err: np.ndarray,
+              n_used: int) -> tuple[float, float]:
+    """
+    Cutoff of smallest error among the surviving cutoffs.
+
+    Every surviving region is searched, so the cost of taking the wrong
+    one of several regions counts as a loss of the pick.
+
+    Fails when a surviving region is narrower than the step of `fcuts`
+    and holds none of its points: that region is then not searched.
+
+    Parameters
+    ----------
+    fcut_range : array-like, shape (N,)
+        The cutoff frequencies of the selection.
+    surviving : array-like, shape (N,), dtype bool
+        The surviving mask on `fcut_range`.
+    fcuts : array-like, shape (M,)
+        Cutoff frequencies of the error curve.
+    err : array-like, shape (M,)
+        The error curve, NaN where the fit failed.
+    n_used : int
+        Number of points of the signal the r2 sweep runs on.
+
+    Returns
+    -------
+    fc_kept : float
+        The surviving cutoff of smallest finite error, NaN when there is
+        none.
+    e_kept : float
+        The error at `fc_kept`, NaN when there is none.
+
+    """
+    fcut_range = np.asarray(fcut_range, dtype=float)
+    surviving = np.asarray(surviving, dtype=bool)
+    near = [int(np.argmin(np.abs(fcut_range - fc))) for fc in fcuts]
+    return true_optimum(fcuts, np.where(surviving[near], err, np.nan),
+                        n_used)
 
 
 # Classes of `optimum_location`, in the order they are checked.
@@ -640,11 +692,12 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
     fc_best, e_min = true_optimum(fcuts, err, n_used)
     if not np.isfinite(fc_best):
         raise ValueError('no finite error at or above the fundamental')
+    fc_kept, e_kept = best_kept(fcut_range, surviving, fcuts, err, n_used)
 
     e_sel = _err_at(x, s, b_true, fcut_sel)
     e_off = _err_at(x, s, b_true, fcut_off)
 
-    # See the module docstring for `target_noise` and `excess_noise`.
+    # See the module docstring for the figures in units of the noise.
     sigma = float(np.std(truth['noise']))
     sig_true = truth['signal']
     tg = _err_stats(x, s, b_true, sig_true, fc_best)
@@ -657,10 +710,13 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
         selected_rms_noise = s_rms / sigma
         selected_max_noise = s_max / sigma
         excess_noise = (e_sel - e_min) / sigma
+        region_loss_noise = (e_kept - e_min) / sigma
+        pick_loss_noise = (e_sel - e_kept) / sigma
         excess_noise_off = ((e_off - e_min) / sigma if np.isfinite(e_off)
                             else float('nan'))
     else:
         target_noise = excess_noise = excess_noise_off = float('nan')
+        region_loss_noise = pick_loss_noise = float('nan')
         target_rms_noise = target_max_noise = float('nan')
         selected_rms_noise = selected_max_noise = float('nan')
 
@@ -712,6 +768,9 @@ def diag_one(stem: str, sig_dir: str, truth_dir: str, cache_dir: str,
         'selected_rms_noise': selected_rms_noise,
         'selected_max_noise': selected_max_noise,
         'excess_noise': excess_noise,
+        'fc_kept': fc_kept, 'e_kept': e_kept,
+        'region_loss_noise': region_loss_noise,
+        'pick_loss_noise': pick_loss_noise,
         'fcut_selected': (float('nan') if fcut_sel is None
                           else float(fcut_sel)),
         'e_at_selected': e_sel,
@@ -859,6 +918,12 @@ def main() -> None:
         print(f'  excess_noise   median {np.nanmedian(exc):7.2f}  '
               f'p90 {np.nanpercentile(exc, 90):7.2f}  '
               f'max {np.nanmax(exc):8.2f}   sigma')
+        for key, lab in (('region_loss_noise', 'region'),
+                         ('pick_loss_noise', 'pick')):
+            v = np.array([r[key] for r in rows])
+            print(f'    lost by the {lab:6s}  median {np.nanmedian(v):7.2f}'
+                  f'  p90 {np.nanpercentile(v, 90):7.2f}  '
+                  f'max {np.nanmax(v):8.2f}   sigma')
         good = tgt <= 3.
         if good.any():
             e = exc[good]

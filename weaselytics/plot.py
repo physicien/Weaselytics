@@ -151,7 +151,7 @@ def plot_chromatogram(x: np.ndarray, y: np.ndarray,
     return None
 
 def r2_plots(x: np.ndarray, r2: np.ndarray, dip_curve: np.ndarray,
-             freq_cutoff: float | None, fcut_r2: float | None,
+             freq_cutoff: float | None,
              cp_flat: np.ndarray | None = None,
              cp_dips: np.ndarray | None = None,
              cp_removed: np.ndarray | None = None,
@@ -183,11 +183,9 @@ def r2_plots(x: np.ndarray, r2: np.ndarray, dip_curve: np.ndarray,
         ``detect_dips`` marks proto-plateaus at its local minima, so the
         orange hatching above lines up with the dips of this panel.
     freq_cutoff : float or None
-        Frequency cutoff. None when stage 2 left no region to select
-        from: no cutoff line is drawn, and "no surviving region" is
-        written where its `r2` value would be.
-    fcut_r2 : float or None
-        Value of `r2` at `freq_cutoff`. None when `freq_cutoff` is.
+        Frequency cutoff, drawn as a dashed line with its value above.
+        None when stage 2 left no region to select from: no line is
+        drawn, and "no surviving region" is written instead.
     cp_flat : array-like, shape (N,), dtype bool, optional
         Mask of the full flat set from ``segmentation.classify_segments``
         (before any trimming), drawn as a light purple ``\\`` hatch.
@@ -363,7 +361,7 @@ def r2_plots(x: np.ndarray, r2: np.ndarray, dip_curve: np.ndarray,
             ax.axvline(x=freq_cutoff, c='tab:red', ls='dashed')
         ax.label_outer()
     if freq_cutoff is not None:
-        axs[0].annotate(f'{fcut_r2:0.4f}',
+        axs[0].annotate(f'{freq_cutoff:.3e}',
                         xy=(freq_cutoff,1.01),
                         xycoords=("data","axes fraction"),
                         ha='center',

@@ -237,7 +237,7 @@ def render(a, work):
         a['f_pkg']) else 0
 
     with KeepOpen():
-        r2_plots(fcut, r2, a['dipc'], float(fcut[k]), float(r2[k]),
+        r2_plots(fcut, r2, a['dipc'], float(fcut[k]),
                  cp_flat=a['t']['flat'], cp_dips=a['t']['dips'],
                  cp_removed=a['t']['removed'],
                  cp_snr_removed=a['t']['snr_removed'],

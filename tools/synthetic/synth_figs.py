@@ -13,11 +13,13 @@ Two figures for every signal:
     The chromatogram with the known baseline, the baseline the pipeline
     selected, the baseline at the best cutoff in the kept region, and
     the baseline at the true optimum, over the corresponding corrected
-    traces and the baseline error of each. The title gives the error
-    lost by the region (gold against green) and by the pick (red against
-    gold). When the selection raises, the selected baseline is absent
-    and the figure says so; the true optimum is still drawn. The gold
-    curve needs a surviving region and a diagnostic file.
+    traces and the baseline error of each. The title gives the error of
+    each baseline, what is lost by the region (gold against green) and
+    by the pick (red against gold), and the error on the total peak
+    area, where added and missing areas can cancel out. When the
+    selection raises, the selected baseline is absent and the figure
+    says so; the true optimum is still drawn. The gold curve needs a
+    surviving region and a diagnostic file.
 
 Both are rebuilt from ``<stem>__diag.npz`` in the diagnostics directory
 and from the r2 cache, by default ``DATASET/diag`` and
@@ -215,26 +217,54 @@ def _mark_cutoffs(axes, cutoffs, selected):
             text.set_position((2, 0))
 
 
-def _loss_line(b_true, bl_best, bl_kept, bl_sel, sigma):
-    """Title line of the error lost by the region and by the pick."""
-    if bl_best is None or bl_kept is None or bl_sel is None:
-        return ''
-    best, kept, sel = (float(np.sqrt(np.mean((bl - b_true) ** 2)))
-                       for bl in (bl_best, bl_kept, bl_sel))
+def _title_lines(x, s, b_true, sig_true, fits, sigma):
+    """
+    Title lines of the error, the losses and the peak area.
 
-    def _loss(v):
-        """One loss, with its size in units of the noise."""
-        if np.isfinite(sigma) and sigma > 0:
-            return f'{v:.4f} ({v / sigma:.1f} sigma)'
-        return f'{v:.4f}'
+    Parameters
+    ----------
+    x, s, b_true, sig_true : array-like, shape (N,)
+        Sample axis, measured signal, known baseline and known peaks.
+    fits : dict
+        The fitted baseline at the true optimum, at the best cutoff in
+        the kept region and at the selected cutoff, in this order, by
+        the name to write. None where there is none.
+    sigma : float
+        Standard deviation of the noise.
 
-    return (f'lost by the region: {_loss(kept - best)} | '
-            f'lost by the pick: {_loss(sel - kept)}')
+    Returns
+    -------
+    lines : list of str
+        The RMSE of each baseline, in the units of the signal; the error
+        lost by the region and by the pick; and the percent error on the
+        total peak area. The losses need the three baselines, the area a
+        true area to compare with.
+
+    """
+    drawn = {name: bl for name, bl in fits.items() if bl is not None}
+    err = {name: float(np.sqrt(np.mean((bl - b_true) ** 2)))
+           for name, bl in drawn.items()}
+    lines = [f'error (noise {sigma:.2f}):  '
+             + '  |  '.join(f'{name} {e:.2f}' for name, e in err.items())]
+    if len(err) == 3:
+        best, kept, sel = err.values()
+        # Adding 0. turns a rounded -0. into 0.
+        region, pick = (round(v, 2) + 0. for v in (kept - best, sel - kept))
+        lines.append(f'lost:  by the region {region:.2f}  |  '
+                     f'by the pick {pick:.2f}')
+    a_true = float(np.trapezoid(sig_true, x))
+    area = {name: float(np.trapezoid(s - bl, x))
+            for name, bl in drawn.items()}
+    if all(abs(a_true) > 1e-9 * (abs(a) + 1.) for a in area.values()):
+        lines.append('peak area:  ' + '  |  '.join(
+            f'{name} {100. * (a - a_true) / a_true:+.1f}%'
+            for name, a in area.items()))
+    return lines
 
 
 def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
-                  stem, out_dir, stats, sigma, sig_true=None,
-                  bl_kept=None, fc_kept=np.nan):
+                  stem, out_dir, sigma, sig_true, bl_kept=None,
+                  fc_kept=np.nan):
     """Signal with the known, selected and best-achievable baselines."""
     fig, ax = plt.subplots(3, 1, figsize=(11, _R2_HEIGHT_PX / _DPI),
                            sharex=True)
@@ -243,77 +273,23 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
                label='true baseline')
     if bl_best is not None:
         ax[0].plot(x, bl_best, color=_TRUE, **_BEST_STYLE,
-                   label=f'at the true optimum {fc_best:.3e}')
+                   label=f'true optimum {fc_best:.3e}')
     if bl_kept is not None:
         ax[0].plot(x, bl_kept, color=_KEPT, **_KEPT_STYLE,
                    label=f'best in the kept region {fc_kept:.3e}')
     if bl_sel is not None:
         ax[0].plot(x, bl_sel, color=_SEL, **_SEL_STYLE,
-                   label=f'as selected {fcut:.3e}')
+                   label=f'selected {fcut:.3e}')
     ax[0].axvline(x[min(scut, len(x) - 1)], color='k', ls='dotted', lw=1.1,
                   label=f'scut ({scut})')
     ax[0].set_ylabel('signal')
     ax[0].legend(fontsize=8)
-    # Departures in units of the record's noise, as the rms over the
-    # whole record, which dilutes a local defect by the record length,
-    # and as the max, which is what the eye reads off the plot.
-    def _pair(rms, mx):
-        """The rms and max departures, in units of the noise."""
-        if not (np.isfinite(rms) and np.isfinite(mx)):
-            return 'n/a'
-        return f'rms {rms:.1f}, max {mx:.1f} sigma'
-
-    def _stats(bl):
-        """Every reported departure of a fitted curve from the truth."""
-        nan = float('nan')
-        out = {'rms': nan, 'max': nan, 'rmse': nan, 'snr': nan,
-               'area': nan}
-        if bl is None:
-            return out
-        d = bl - b_true
-        out['rmse'] = float(np.sqrt(np.mean(d ** 2)))
-        peak = float(np.abs(d).max())
-        if np.isfinite(sigma) and sigma > 0:
-            out['rms'] = out['rmse'] / sigma
-            out['max'] = peak / sigma
-        e_diff, e_true = float(np.sum(d ** 2)), float(np.sum(b_true ** 2))
-        if e_diff > 0 and e_true > 0:
-            out['snr'] = 10. * np.log10(e_true / e_diff)
-        if sig_true is not None:
-            a_true = float(np.trapezoid(sig_true, x))
-            a_fit = float(np.trapezoid(s - bl, x))
-            if abs(a_true) > 1e-9 * (abs(a_fit) + 1.):
-                out['area'] = 100. * (a_fit - a_true) / a_true
-        return out
-
-    # A signal that selects nothing has no row in the summary, but its
-    # optimum does not depend on the selection: fill green from the
-    # curve already fitted here.
-    if not np.isfinite(stats['t_rms']):
-        stats = dict(stats)
-        for k, v in _stats(bl_best).items():
-            stats['t_' + k] = v
-
-    def _line(tag, pre, drawn):
-        """Title line comparing one fitted baseline with the true one."""
-        if drawn is None:
-            return f'{tag}: nothing selected'
-        rms, mx = stats[pre + '_rms'], stats[pre + '_max']
-        out = f'{tag} vs true: {_pair(rms, mx)}'
-        rmse, snr, area = (stats[pre + '_rmse'], stats[pre + '_snr'],
-                           stats[pre + '_area'])
-        if np.isfinite(rmse):
-            out += f' | rmse {rmse:.4f}'
-        if np.isfinite(snr):
-            out += f' | SNR {snr:.1f} dB'
-        if np.isfinite(area):
-            out += f' | area {area:+.2f}%'
-        return out
-
-    title = (f'{stem}\n{_line("green", "t", bl_best)}\n'
-             f'{_line("red", "s", bl_sel)}')
-    lost = _loss_line(b_true, bl_best, bl_kept, bl_sel, sigma)
-    ax[0].set_title(f'{title}\n{lost}' if lost else title, fontsize=8.5)
+    lines = _title_lines(x, s, b_true, sig_true, {
+        'true optimum': bl_best, 'best in the kept region': bl_kept,
+        'selected': bl_sel}, sigma)
+    if bl_sel is None:
+        lines.append('no cutoff selected')
+    ax[0].set_title('\n'.join([stem, *lines]), fontsize=9)
 
     ax[1].plot(x, s - b_true, lw=1.2, color='tab:blue', zorder=3,
                label='corrected with the true baseline')
@@ -325,7 +301,7 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
                    label='corrected at the best in the kept region')
     if bl_sel is not None:
         ax[1].plot(x, s - bl_sel, color=_SEL, **_SEL_STYLE,
-                   label='corrected as selected')
+                   label='corrected at the selected cutoff')
     ax[1].axhline(0, color='k', lw=.6)
     ax[1].set_ylabel('corrected')
     ax[1].legend(fontsize=8)
@@ -345,7 +321,7 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
                    label='at the best in the kept region')
     if bl_sel is not None:
         ax[2].plot(x, bl_sel - b_true, color=_SEL, **_SEL_STYLE,
-                   label='as selected')
+                   label='at the selected cutoff')
     ax[2].set_xlabel('sample')
     ax[2].set_ylabel('error')
     ax[2].legend(fontsize=8)
@@ -358,7 +334,7 @@ def _chromatogram(x, s, b_true, bl_sel, bl_best, fcut, fc_best, scut,
 
 def one(job):
     """Render both figures for a single signal."""
-    stem, path, dataset, diag_dir, cache_dir, out_dir, stats = job
+    stem, path, dataset, diag_dir, cache_dir, out_dir = job
     try:
         x, s = ParsedData(path).data
         b_true = np.load(os.path.join(dataset, 'truth',
@@ -380,9 +356,6 @@ def one(job):
                              sensitivity=sens)
         fcut = select_center(fcut_range, trim['surviving'])
         selected = np.nan if fcut is None else float(fcut)
-        r2_at = (np.nan if fcut is None
-                 else float(r2_val[int(np.argmin(
-                     np.abs(fcut_range - selected)))]))
 
         fc_kept = np.nan
         npz = os.path.join(diag_dir, f'{stem}__diag.npz')
@@ -409,7 +382,7 @@ def one(job):
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 r2_plots(fcut_range, r2_val, dip_curve(r2_val), selected,
-                         r2_at, cp_flat=flat,
+                         cp_flat=flat,
                          cp_dips=dips_to_mask(fcut_range, dips),
                          cp_removed=trim['removed'],
                          cp_snr_removed=trim['snr_removed'],
@@ -421,13 +394,12 @@ def one(job):
 
         # Production's final correction, see synth_diag.error_curve
         plen = 3
-        # Fitted with the configuration the title's numbers come from.
         truth = np.load(os.path.join(dataset, 'truth',
                                      f'{stem}__truth.npz'))
         _chromatogram(x, s, b_true,
                       _beads_at(x, s, selected, regions, sampling, plen),
                       _beads_at(x, s, fc_best, regions, sampling, plen),
-                      selected, fc_best, scut, stem, out_dir, stats,
+                      selected, fc_best, scut, stem, out_dir,
                       float(np.std(truth['noise'])), truth['signal'],
                       _beads_at(x, s, fc_kept, regions, sampling, plen),
                       fc_kept)
@@ -457,36 +429,11 @@ def main() -> None:
     cache_dir = a.cache_dir or os.path.join(a.dataset, 'r2_cache')
     out_dir = a.out_dir or a.dataset
 
-    # The title's numbers are read from the summary.
-    summary = {}
-    spath = os.path.join(diag_dir, 'diag_summary.csv')
-    if os.path.isfile(spath):
-        import csv
-        summary = {r['stem']: r for r in csv.DictReader(open(spath))}
-
-    def _num(stem, key):
-        """One summary value of a signal, NaN when it has none."""
-        r = summary.get(stem)
-        try:
-            return float(r[key])
-        except (TypeError, KeyError, ValueError):
-            return float('nan')
-
     jobs = []
     for q in sorted(glob(os.path.join(a.dataset, 'signals', '*.txt'))):
         stem = os.path.splitext(os.path.basename(q))[0]
         if fnmatch.fnmatch(stem, a.pattern):
-            jobs.append((stem, q, a.dataset, diag_dir, cache_dir, out_dir, {
-                't_rms': _num(stem, 'target_rms_noise'),
-                't_max': _num(stem, 'target_max_noise'),
-                't_rmse': _num(stem, 'target_rmse'),
-                't_snr': _num(stem, 'target_snr_db'),
-                't_area': _num(stem, 'target_area_pct'),
-                's_rms': _num(stem, 'selected_rms_noise'),
-                's_max': _num(stem, 'selected_max_noise'),
-                's_rmse': _num(stem, 'selected_rmse'),
-                's_snr': _num(stem, 'selected_snr_db'),
-                's_area': _num(stem, 'selected_area_pct')}))
+            jobs.append((stem, q, a.dataset, diag_dir, cache_dir, out_dir))
     print(f'{len(jobs)} signals')
 
     crashed, errs = [], []

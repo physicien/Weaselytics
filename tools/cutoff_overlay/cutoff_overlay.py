@@ -144,13 +144,11 @@ def overlay(dataset, run, stem, out, n_curves, work):
     # Production's own selection, NaN when no plateau survives.
     v = sf.select_center(fcut_range, trim['surviving'])
     selected = np.nan if v is None else float(v)
-    r2_at = (np.nan if v is None
-             else float(r2_val[int(np.argmin(np.abs(fcut_range - selected)))]))
     sf.plt.savefig = savefig
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             sf.r2_plots(fcut_range, r2_val, sf.dip_curve(r2_val),
-                        selected, r2_at, cp_flat=flat,
+                        selected, cp_flat=flat,
                         cp_dips=sf.dips_to_mask(fcut_range, dips),
                         cp_removed=trim['removed'],
                         cp_snr_removed=trim['snr_removed'],

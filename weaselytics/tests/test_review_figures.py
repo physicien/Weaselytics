@@ -182,16 +182,42 @@ class TestCutoffLabels:
         figs.plt.close(fig)
 
 
-class TestLossLine:
-    def test_the_region_and_the_pick(self):
-        b = np.zeros(50)
-        assert figs._loss_line(b, b + 1., b + 1.5, b + 3.5, 0.5) == (
-            'lost by the region: 0.5000 (1.0 sigma) | '
-            'lost by the pick: 2.0000 (4.0 sigma)')
+class TestTitleLines:
+    _x = np.arange(101.)
+    _b = np.zeros(101)
+    # A total area of 200, on a baseline of zero.
+    _sig = np.full(101, 2.)
 
-    def test_empty_when_a_baseline_is_missing(self):
-        b = np.zeros(50)
-        assert figs._loss_line(b, b, None, None, 0.5) == ''
+    def _lines(self, best, kept, selected, sig=_sig):
+        return figs._title_lines(
+            self._x, self._b + sig, self._b, sig,
+            {'true optimum': best, 'best in the kept region': kept,
+             'selected': selected}, 0.5)
+
+    def test_the_error_the_losses_and_the_area(self):
+        b = self._b
+        assert self._lines(b + 0.5, b - 1., b + 2.) == [
+            'error (noise 0.50):  true optimum 0.50  |  '
+            'best in the kept region 1.00  |  selected 2.00',
+            'lost:  by the region 0.50  |  by the pick 1.00',
+            'peak area:  true optimum -25.0%  |  '
+            'best in the kept region +50.0%  |  selected -100.0%']
+
+    def test_a_tiny_negative_loss_is_written_as_zero(self):
+        b = self._b
+        assert self._lines(b + 1., b + 1., b + 0.999)[1] == (
+            'lost:  by the region 0.00  |  by the pick 0.00')
+
+    def test_no_loss_without_a_selected_cutoff(self):
+        assert self._lines(self._b + 0.5, None, None) == [
+            'error (noise 0.50):  true optimum 0.50',
+            'peak area:  true optimum -25.0%']
+
+    def test_no_area_without_a_true_peak(self):
+        b = self._b
+        lines = self._lines(b + 1., b + 1., b + 1., sig=np.zeros(101))
+        assert [line.split(':')[0] for line in lines] == [
+            'error (noise 0.50)', 'lost']
 
 
 class TestCommandLine:

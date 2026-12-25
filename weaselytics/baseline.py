@@ -1217,7 +1217,7 @@ def _draw_r2(plot_data: dict, show_plot: bool, print_plot: bool,
     r2_plots(
         plot_data["fcut_range"], plot_data["r2_val"],
         plot_data["dip_curve"],
-        plot_data["fcut"], plot_data["fi_r2_val"],
+        plot_data["fcut"],
         cp_flat=plot_data["cp_flat"],
         cp_dips=plot_data["cp_dips"],
         cp_removed=plot_data["cp_removed"],

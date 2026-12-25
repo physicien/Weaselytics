@@ -13,6 +13,7 @@
 ### Deprecations/Breaking Changes
 
 * The `adapt` and `drop_enclosing` options of `peaks_params` are removed.
+* `r2_plots` no longer takes `fcut_r2`. The number above the r² curve is now the selected cutoff, in place of its r² value.
 
 ## Version 0.2.1 (2026-12-04)
 

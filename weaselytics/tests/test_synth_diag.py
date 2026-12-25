@@ -237,7 +237,7 @@ class TestOptimumLocation:
              'n_used': 10000,
              'fcut_selected': np.nan if k_sel is None else fcut[k_sel]}
         for name in ('surviving', 'instab_removed', 'snr_removed',
-                     'removed', 'dip_mask'):
+                     'removed', 'dip_mask', 'flat_mask'):
             m = np.zeros(1000, dtype=bool)
             for a, b in masks.get(name, ()):
                 m[a:b] = True
@@ -306,76 +306,66 @@ class TestOptimumLocation:
         assert diag.optimum_location(d)[0] == 'past_drop'
 
 
-class TestSortByLoss:
+class TestSortByRegion:
     @staticmethod
     def _sort(monkeypatch):
         # The script imports synth_diag by its bare name.
         monkeypatch.syspath_prepend(str(_TOOLS))
-        return _load("sort_by_loss")
+        return _load("sort_by_region")
 
-    @staticmethod
-    def _run(tmp_path, monkeypatch, signals, columns):
-        """A run directory with one figure per signal, given to argv."""
+    _diag = staticmethod(TestOptimumLocation._diag)
+
+    def test_each_figure_goes_into_the_folder_of_its_region(
+            self, tmp_path, monkeypatch):
+        sort = self._sort(monkeypatch)
         run, merged = tmp_path / 'run', tmp_path / 'merged'
         (run / 'diag').mkdir(parents=True)
         merged.mkdir()
-        with open(run / 'diag' / 'diag_summary.csv', 'w') as fh:
-            w = csv.writer(fh)
-            w.writerow(['stem', *columns])
-            for stem, (d, *lost) in signals.items():
-                w.writerow([stem, *lost])
-                np.savez(run / 'diag' / f'{stem}__diag.npz', **d)
-                (merged / f'{stem}.png').write_bytes(b'')
+        unstable = dict(instab_removed=[(480, 540)],
+                        flat_mask=[(480, 540)])
+        signals = {
+            'kept': self._diag(500, 520, surviving=[(480, 540)],
+                               flat_mask=[(480, 540)]),
+            'close': self._diag(500, 520, surviving=[(510, 540)],
+                               flat_mask=[(510, 540)]),
+            'far': self._diag(500, 620, surviving=[(600, 640)],
+                              flat_mask=[(600, 640)]),
+            'none': self._diag(500),
+            'rule': self._diag(500, 620, surviving=[(600, 640)],
+                               **unstable)}
+        # The best kept cutoff of `close` is nearer the optimum in error.
+        signals['close']['err'][520 // 4] = 0.5
+        for stem, d in signals.items():
+            np.savez(run / 'diag' / f'{stem}__diag.npz', **d)
+            (merged / f'{stem}.png').write_bytes(b'')
         monkeypatch.setattr('sys.argv', [
-            'sort_by_loss.py', '--run', str(run), '--merged', str(merged)])
-        return merged / 'by_loss'
-
-    @pytest.mark.parametrize('region, pick, step', [
-        (1., 2., 'pick'), (2., 1., 'region'), (1., 1., 'pick'),
-        (0., 0., 'nothing_lost'), (0., -0.1, 'nothing_lost'),
-        (0.2, -0.1, 'region'), (np.nan, 1., None), (1., np.nan, None)])
-    def test_the_costliest_step(self, monkeypatch, region, pick, step):
-        assert self._sort(monkeypatch).costliest_step(region, pick) == step
-
-    def test_each_figure_goes_into_its_folder_ranked_by_loss(
-            self, tmp_path, monkeypatch, capsys):
-        sort = self._sort(monkeypatch)
-        fake = TestOptimumLocation._diag
-        kept = fake(500, 520, surviving=[(480, 540)])
-        unstable = dict(surviving=[(600, 640)],
-                        instab_removed=[(480, 540)])
-        nan = float('nan')
-        out = self._run(tmp_path, monkeypatch, {
-            'a': (kept, 0., 1., 1.),
-            'b': (kept, 0., 3., 3.),
-            'c': (fake(500, 620, **unstable), 5., 1., 6.),
-            'd': (kept, 0., 0., 0.),
-            'e': (fake(500, instab_removed=[(480, 540)]), nan, nan, nan),
-            'f': (kept, nan, nan, nan)}, sort.LOSSES)
+            'sort_by_region.py', '--run', str(run), '--merged',
+            str(merged)])
         sort.main()
+        out = merged / 'by_region'
         assert sorted(str(f.relative_to(out))
                       for f in out.rglob('*/*.png')) == [
-            '01_pick/001__b.png', '01_pick/002__a.png',
-            '02_region/unstable/001__c.png', '03_nothing_lost/001__d.png',
-            '04_no_selected_cutoff/e.png']
+            '01_never_detected/001__none.png',
+            '01_never_detected/002__far.png',
+            '01_never_detected/003__close.png',
+            '02_discarded/unstable/001__rule.png', '03_kept/kept.png']
         with open(out / 'classification.csv') as fh:
             rows = {r['stem']: r for r in csv.DictReader(fh)}
-        assert [rows[s]['step'] for s in 'abcdef'] == [
-            'pick', 'pick', 'region', 'nothing_lost',
-            'no_selected_cutoff', '']
-        assert rows['c']['class'] == 'unstable'
-        assert "no loss for 1, not filed: ['f']" in capsys.readouterr().out
+        assert rows['rule']['status'] == 'discarded'
+        assert rows['kept']['rank'] == ''
+        assert (out / 'counts.png').is_file()
 
-    def test_a_run_without_the_losses_keeps_the_old_folders(
-            self, tmp_path, monkeypatch):
+    def test_the_selected_cutoff_changes_nothing(self, monkeypatch):
         sort = self._sort(monkeypatch)
-        kept = TestOptimumLocation._diag(500, 520, surviving=[(480, 540)])
-        out = self._run(tmp_path, monkeypatch, {'a': (kept, 1.)},
-                        ['excess_noise'])
-        (out / '01_pick').mkdir(parents=True)
-        with pytest.raises(SystemExit, match='region_loss_noise'):
-            sort.main()
-        assert (out / '01_pick').is_dir()
+        masks = dict(surviving=[(600, 640)], dip_mask=[(480, 540)])
+        assert {sort.region_status(self._diag(500, k, **masks))
+                for k in (None, 610, 630)} == {'discarded'}
+
+    def test_every_removal_class_has_a_colour(self, monkeypatch):
+        sort = self._sort(monkeypatch)
+        assert set(sort.RULE_COLOURS) == {
+            c for c in diag.OPTIMUM_CLASSES if 'region' not in c
+            and not c.startswith('not_detected')}
 
 
 class TestHarnessMatchesProduction:

@@ -215,7 +215,7 @@ def analyse(stem):
     f_opt, e_min = (true_optimum(fcuts, err, n_used) if ok.any()
                     else (np.nan, np.nan))
     if np.isfinite(f_opt):
-        # The same classes as `sort_by_loss.py`, read from the run's
+        # The same classes as `sort_by_region.py`, read from the run's
         # own diagnostic file.
         reach = optimum_location(d)[0]
     else:

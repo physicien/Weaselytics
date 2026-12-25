@@ -1,8 +1,8 @@
 #!/bin/bash
 # Review figures of a finished run, in one go:
 #   1. merged figures (tools/merger.sh), in MERGED_DIR/MERGED_<run>;
-#   2. synth only: the merged figures sorted by the step that loses the
-#      most (sort_by_loss.py), in by_loss/;
+#   2. synth only: the merged figures sorted by what happened to the region
+#      holding the true optimum (sort_by_region.py), in by_region/;
 #   3. relevant regions (plot_regions.py), in relevant_regions/;
 #   4. noise windows (noise_windows.py), in noise_windows/.
 #
@@ -33,7 +33,7 @@ out=$mdir/MERGED_$(basename "$run")
 
 (cd "$mdir" && bash "$repo/tools/merger.sh" "$run")
 if [ "$kind" = synth ]; then
-  "$py" tools/synthetic/sort_by_loss.py --run "$run" --merged "$out"
+  "$py" tools/synthetic/sort_by_region.py --run "$run" --merged "$out"
   "$py" tools/synthetic/plot_regions.py synth --dataset "$src" \
       --out "$out/relevant_regions"
   "$py" tools/synthetic/noise_windows.py synth --dataset "$src" \

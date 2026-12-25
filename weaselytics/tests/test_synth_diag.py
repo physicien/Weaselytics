@@ -6,6 +6,7 @@ an error here makes a wrong *answer key*, and every constant grounded
 against it inherits the fault.
 """
 
+import csv
 import importlib.util
 import inspect
 import pathlib
@@ -262,6 +263,45 @@ class TestOptimumLocation:
         d = self._diag(400, 520, surviving=[(500, 560)],
                        snr_removed=[(380, 440)], removed=[(380, 440)])
         assert diag.optimum_location(d)[0] == 'past_drop'
+
+
+class TestSortByOptimum:
+    @staticmethod
+    def _sort(monkeypatch):
+        # The script imports synth_diag by its bare name.
+        monkeypatch.syspath_prepend(str(_TOOLS))
+        return _load("sort_by_optimum")
+
+    def test_every_class_has_a_folder_in_the_order_of_the_numbers(
+            self, monkeypatch):
+        sort = self._sort(monkeypatch)
+        assert sorted(sort.ORDER) == sorted(diag.OPTIMUM_CLASSES)
+        names = [sort.FOLDER[c] for c in sort.ORDER + (sort.EXTRA,)]
+        assert names == sorted(names) and len(set(names)) == len(names)
+
+    def test_a_figure_goes_into_the_numbered_folder(self, tmp_path,
+                                                    monkeypatch):
+        sort = self._sort(monkeypatch)
+        run, merged = tmp_path / 'run', tmp_path / 'merged'
+        (run / 'diag').mkdir(parents=True)
+        merged.mkdir()
+        fake = TestOptimumLocation._diag
+        for stem, d in (
+                ('a', fake(500, 520, surviving=[(480, 540)])),
+                ('b', fake(500, instab_removed=[(480, 540)]))):
+            np.savez(run / 'diag' / f'{stem}__diag.npz', **d)
+            (merged / f'{stem}.png').write_bytes(b'')
+        monkeypatch.setattr('sys.argv', [
+            'sort_by_optimum.py', '--run', str(run), '--merged',
+            str(merged)])
+        sort.main()
+        out = merged / 'by_optimum'
+        assert sorted(str(f.relative_to(out)) for f in out.glob('*/*')) == [
+            '01_same_region/a.png', '03_unstable/b.png',
+            '11_no_surviving_plateau/b.png']
+        with open(out / 'classification.csv') as fh:
+            rows = list(csv.DictReader(fh))
+        assert [r['class'] for r in rows] == ['same_region', 'unstable']
 
 
 class TestHarnessMatchesProduction:

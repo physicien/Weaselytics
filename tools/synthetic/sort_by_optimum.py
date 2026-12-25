@@ -5,11 +5,14 @@ falls among the regions of the selection.
 Every signal with a ``<stem>__diag.npz`` in ``RUN/diag`` is classified by
 `synth_diag.optimum_location`, and its merged figure
 ``MERGED_DIR/<stem>.png`` (from ``tools/merger.sh``) is copied into
-``MERGED_DIR/by_optimum/<class>/``. A signal for which no plateau
-survived is also copied into ``by_optimum/no_surviving_plateau/``, so
-that folder overlaps the others.
+``MERGED_DIR/by_optimum/<number>_<class>/``. The numbers sort the
+folders in the order of `ORDER`: the optimum was kept, it was detected
+and then removed, it was not detected, or it is out of reach. A signal
+for which no plateau survived is also copied into the last folder,
+``no_surviving_plateau``, which overlaps the others.
 
-Writes ``by_optimum/classification.csv`` and ``by_optimum/counts.png``.
+Writes ``by_optimum/classification.csv``, with the class names alone,
+and ``by_optimum/counts.png``.
 
 Usage
 -----
@@ -27,7 +30,17 @@ import numpy as np
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
-from synth_diag import OPTIMUM_CLASSES, optimum_location  # noqa: E402
+from synth_diag import optimum_location  # noqa: E402
+
+# The classes of `synth_diag.optimum_location`, in the order of the
+# folders.
+ORDER = (
+    'same_region', 'other_surviving_region',
+    'unstable', 'trimmed_proto_plateau', 'trimmed_other', 'past_drop',
+    'not_detected_stiffer', 'not_detected_more_flexible', 'not_detected',
+    'past_collapse_floor')
+EXTRA = 'no_surviving_plateau'
+FOLDER = {c: f'{k:02d}_{c}' for k, c in enumerate(ORDER + (EXTRA,), 1)}
 
 
 def main() -> None:
@@ -59,8 +72,8 @@ def main() -> None:
         if not os.path.isfile(img):
             missing.append(stem)
             continue
-        for sub in [where] + (['no_surviving_plateau'] if no_sel else []):
-            d_out = os.path.join(out, sub)
+        for sub in [where] + ([EXTRA] if no_sel else []):
+            d_out = os.path.join(out, FOLDER[sub])
             os.makedirs(d_out, exist_ok=True)
             shutil.copy2(img, os.path.join(d_out, f'{stem}.png'))
 
@@ -70,15 +83,15 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
 
-    counts = [sum(r['class'] == c for r in rows) for c in OPTIMUM_CLASSES]
+    counts = [sum(r['class'] == c for r in rows) for c in ORDER]
     n_none = sum(r['no_surviving_plateau'] for r in rows)
     fig, ax = plt.subplots(figsize=(11, 6))
-    y = np.arange(len(OPTIMUM_CLASSES))
+    y = np.arange(len(ORDER))
     ax.barh(y, counts, color='#1f6fb4')
     for yi, c in zip(y, counts):
         ax.text(c, yi, f' {c}', va='center', fontsize=11)
     ax.set_yticks(y)
-    ax.set_yticklabels(OPTIMUM_CLASSES, fontsize=11)
+    ax.set_yticklabels([FOLDER[c] for c in ORDER], fontsize=11)
     ax.invert_yaxis()
     ax.set_xlabel('signals', fontsize=12)
     ax.set_title(f'Where the true optimum falls ({len(rows)} signals; '
@@ -86,9 +99,9 @@ def main() -> None:
     fig.tight_layout()
     fig.savefig(os.path.join(out, 'counts.png'), dpi=110)
 
-    for c, n in zip(OPTIMUM_CLASSES, counts):
-        print(f'  {c:28s} {n:4d}')
-    print(f'  {"no_surviving_plateau (extra)":28s} {n_none:4d}')
+    for c, n in zip(ORDER, counts):
+        print(f'  {FOLDER[c]:31s} {n:4d}')
+    print(f'  {FOLDER[EXTRA] + " (extra)":31s} {n_none:4d}')
     print(f'  {len(rows)} signals classified -> {out}')
     if missing:
         print(f'  no merged figure for {len(missing)}: {missing}')

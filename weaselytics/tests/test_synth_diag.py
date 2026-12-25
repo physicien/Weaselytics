@@ -306,43 +306,76 @@ class TestOptimumLocation:
         assert diag.optimum_location(d)[0] == 'past_drop'
 
 
-class TestSortByOptimum:
+class TestSortByLoss:
     @staticmethod
     def _sort(monkeypatch):
         # The script imports synth_diag by its bare name.
         monkeypatch.syspath_prepend(str(_TOOLS))
-        return _load("sort_by_optimum")
+        return _load("sort_by_loss")
 
-    def test_every_class_has_a_folder_in_the_order_of_the_numbers(
-            self, monkeypatch):
-        sort = self._sort(monkeypatch)
-        assert sorted(sort.ORDER) == sorted(diag.OPTIMUM_CLASSES)
-        names = [sort.FOLDER[c] for c in sort.ORDER + (sort.EXTRA,)]
-        assert names == sorted(names) and len(set(names)) == len(names)
-
-    def test_a_figure_goes_into_the_numbered_folder(self, tmp_path,
-                                                    monkeypatch):
-        sort = self._sort(monkeypatch)
+    @staticmethod
+    def _run(tmp_path, monkeypatch, signals, columns):
+        """A run directory with one figure per signal, given to argv."""
         run, merged = tmp_path / 'run', tmp_path / 'merged'
         (run / 'diag').mkdir(parents=True)
         merged.mkdir()
-        fake = TestOptimumLocation._diag
-        for stem, d in (
-                ('a', fake(500, 520, surviving=[(480, 540)])),
-                ('b', fake(500, instab_removed=[(480, 540)]))):
-            np.savez(run / 'diag' / f'{stem}__diag.npz', **d)
-            (merged / f'{stem}.png').write_bytes(b'')
+        with open(run / 'diag' / 'diag_summary.csv', 'w') as fh:
+            w = csv.writer(fh)
+            w.writerow(['stem', *columns])
+            for stem, (d, *lost) in signals.items():
+                w.writerow([stem, *lost])
+                np.savez(run / 'diag' / f'{stem}__diag.npz', **d)
+                (merged / f'{stem}.png').write_bytes(b'')
         monkeypatch.setattr('sys.argv', [
-            'sort_by_optimum.py', '--run', str(run), '--merged',
-            str(merged)])
+            'sort_by_loss.py', '--run', str(run), '--merged', str(merged)])
+        return merged / 'by_loss'
+
+    @pytest.mark.parametrize('region, pick, step', [
+        (1., 2., 'pick'), (2., 1., 'region'), (1., 1., 'pick'),
+        (0., 0., 'nothing_lost'), (0., -0.1, 'nothing_lost'),
+        (0.2, -0.1, 'region'), (np.nan, 1., None), (1., np.nan, None)])
+    def test_the_costliest_step(self, monkeypatch, region, pick, step):
+        assert self._sort(monkeypatch).costliest_step(region, pick) == step
+
+    def test_each_figure_goes_into_its_folder_ranked_by_loss(
+            self, tmp_path, monkeypatch, capsys):
+        sort = self._sort(monkeypatch)
+        fake = TestOptimumLocation._diag
+        kept = fake(500, 520, surviving=[(480, 540)])
+        unstable = dict(surviving=[(600, 640)],
+                        instab_removed=[(480, 540)])
+        nan = float('nan')
+        out = self._run(tmp_path, monkeypatch, {
+            'a': (kept, 0., 1., 1.),
+            'b': (kept, 0., 3., 3.),
+            'c': (fake(500, 620, **unstable), 5., 1., 6.),
+            'd': (kept, 0., 0., 0.),
+            'e': (fake(500, instab_removed=[(480, 540)]), nan, nan, nan),
+            'f': (kept, nan, nan, nan)}, sort.LOSSES)
         sort.main()
-        out = merged / 'by_optimum'
-        assert sorted(str(f.relative_to(out)) for f in out.glob('*/*')) == [
-            '01_same_region/a.png', '03_unstable/b.png',
-            '11_no_surviving_plateau/b.png']
+        assert sorted(str(f.relative_to(out))
+                      for f in out.rglob('*/*.png')) == [
+            '01_pick/001__b.png', '01_pick/002__a.png',
+            '02_region/unstable/001__c.png', '03_nothing_lost/001__d.png',
+            '04_no_selected_cutoff/e.png']
         with open(out / 'classification.csv') as fh:
-            rows = list(csv.DictReader(fh))
-        assert [r['class'] for r in rows] == ['same_region', 'unstable']
+            rows = {r['stem']: r for r in csv.DictReader(fh)}
+        assert [rows[s]['step'] for s in 'abcdef'] == [
+            'pick', 'pick', 'region', 'nothing_lost',
+            'no_selected_cutoff', '']
+        assert rows['c']['class'] == 'unstable'
+        assert "no loss for 1, not filed: ['f']" in capsys.readouterr().out
+
+    def test_a_run_without_the_losses_keeps_the_old_folders(
+            self, tmp_path, monkeypatch):
+        sort = self._sort(monkeypatch)
+        kept = TestOptimumLocation._diag(500, 520, surviving=[(480, 540)])
+        out = self._run(tmp_path, monkeypatch, {'a': (kept, 1.)},
+                        ['excess_noise'])
+        (out / '01_pick').mkdir(parents=True)
+        with pytest.raises(SystemExit, match='region_loss_noise'):
+            sort.main()
+        assert (out / '01_pick').is_dir()
 
 
 class TestHarnessMatchesProduction:

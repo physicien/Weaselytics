@@ -33,7 +33,7 @@ from collections.abc import Callable
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
-from scipy.signal import find_peaks, peak_widths
+from scipy.signal import find_peaks, peak_prominences, peak_widths
 
 from weaselytics.regions import (
     _MIN_WINDOW,
@@ -833,22 +833,21 @@ def instability_boundary(fcut_range: np.ndarray, sensitivity: np.ndarray,
     Cutoff frequency up to which the fit is undetermined, or None.
 
     At low cutoffs the data cannot fix the baseline, which swings from
-    one cutoff to the next. The sensitivity curve then has a bump, with
-    large jumps on it, and calms down after it.
-    ``trim_candidates`` clips below the fundamental; the bump often
-    reaches above it, and this extends the exclusion to its end.
+    one cutoff to the next. The sensitivity curve then jumps from point
+    to point, and calms down after that. ``trim_candidates`` clips below
+    the fundamental; the jumps often reach above it, and this extends
+    the exclusion to their end.
 
     The curve is cut into windows, as `weaselytics.regions` does with a
-    signal. The level of a window is its median, and its spread the
-    standard deviation around a straight line. The search goes from the
-    start of the sweep to `end`:
+    signal. The step of a window is the median distance between
+    neighbouring points, and its spread the standard deviation around a
+    straight line. The search goes from the start of the sweep to `end`:
 
-    1. the last climb of the level is left out, since the baseline also
-       moves faster just before the collapse;
-    2. the top of the bump is the window of highest level in what is
-       left;
-    3. the boundary is the start of the first quiet window from there
-       on. A window is quiet when its spread is at most
+    1. the jumps are the most prominent bump of the steps. A smooth hump
+       of the curve, such as the one before the collapse, has small
+       steps, and a few isolated spikes do not move a median;
+    2. the boundary is the start of the first quiet window from the top
+       of that bump on. A window is quiet when its spread is at most
        ``regions._QUIET_SPREAD`` times the lower quartile of the spreads
        between the fundamental and `end`.
 
@@ -885,8 +884,10 @@ def instability_boundary(fcut_range: np.ndarray, sensitivity: np.ndarray,
     -----
     Fails when the calm part has a noisier stretch that holds the best
     cutoff: the first quiet window is then after it. Also fails when the
-    level is higher near `end` than on the bump without being its last
-    climb: the search then starts too late.
+    curve jumps almost everywhere up to `end`: most windows then count
+    as quiet, and part of the jumps is kept. On a curve with no jump at
+    all, the steps are those of its steepest slope, and the boundary can
+    be far past the fundamental.
 
     """
     fcut_range = np.asarray(fcut_range, dtype=float)
@@ -895,19 +896,19 @@ def instability_boundary(fcut_range: np.ndarray, sensitivity: np.ndarray,
     if end - start < 2 * width:
         return None
     # The windows are aligned on the fundamental, and cover the sweep
-    # below it too: the top of the bump may be there.
+    # below it too: the jumps may be there.
     below = start // width
     first = start - below * width
     curve = np.asarray(sensitivity, dtype=float)[first:end]
     n = len(curve) // width
-    level = np.median(curve[:n * width].reshape(n, width), axis=1)
+    steps = np.diff(curve[:n * width].reshape(n, width), axis=1)
+    step = np.median(np.abs(steps), axis=1)
     spread = _detrended_windows(curve, width).std(axis=1, ddof=1)
     quiet = spread <= _QUIET_SPREAD * np.percentile(spread[below:], 25)
 
-    last = n - 1
-    while last > 0 and level[last - 1] < level[last]:
-        last -= 1
-    top = int(np.argmax(level[:last + 1]))
+    bumps = find_peaks(step)[0]
+    top = (int(bumps[np.argmax(peak_prominences(step, bumps)[0])])
+           if len(bumps) else 0)
     after = np.flatnonzero(quiet[top:])
     k = top + after[0] if len(after) else below + np.argmax(quiet[below:])
     return float(fcut_range[max(first + int(k) * width, start)])

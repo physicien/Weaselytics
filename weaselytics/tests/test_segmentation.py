@@ -399,10 +399,13 @@ class TestInstabilityBoundary:
         curve[800:] = 0.02
         assert 550 <= self._index(curve) < 590
 
-    def test_the_last_climb_is_not_the_bump(self):
-        curve = self._curve((350, 550, 0.3, 0.2))
-        curve[650:800] += np.linspace(0, 2., 150)
-        assert 550 <= self._index(curve) < 590
+    def test_a_smooth_hump_after_the_jumps_is_not_the_bump(self):
+        # Twice as high as the jumps, with a dip before the last climb.
+        curve = self._curve((350, 500, 0.05, 0.1), jitter=0.0005)
+        curve[560:660] += np.linspace(0, 0.3, 100)
+        curve[660:700] += np.linspace(0.3, 0.2, 40)
+        curve[700:800] += np.linspace(0.2, 0.4, 100)
+        assert 500 <= self._index(curve) < 560
 
     def test_jumps_below_the_fundamental_leave_it_there(self):
         assert self._index(self._curve((200, 400, 0.3, 1.))) == int(

@@ -6,7 +6,7 @@
 
 * The peaks that set the regions of `custom_beads` are found by a new module, `weaselytics.regions`. A peak is a maximum of the raw signal above the prominence noise alone can reach (Dombi et al., 2027). Its width is that of a Gaussian fitted around it. The dip after the injection is detected, and the bumps it makes give no region (#31).
 * Overlapping regions are no longer merged: each peak but the narrowest keeps its own region and its own decimation.
-* A peak whose region would start within the first 20 samples is dropped before the regions are made, so that it cannot set the decimation of the others (#31).
+* A peak is dropped when its region would start within the first 20 samples (#31). At 60 to 180 samples per minute, this is at most the first 20 s, where no real peak is expected.
 * A peak is dropped when the signal on both sides of it reaches the top of the curve fitted to it. This removes bumps of noise where the noise is louder than in the quiet windows, and bumps inside the dip after the injection.
 * The part of the signal used to select the cutoff no longer ends inside the dip after the injection (#31).
 
